@@ -210,10 +210,12 @@ public final class StackVer {
       final ExecutionVisitor ev) {
     final Random random = new Random();
     final InstructionContextQueue icq = new InstructionContextQueue();
-    // The execution chain is used only to find the subroutine (JSR ... RET) that an instruction
-    // is executing in.  BCEL stores a copy of the chain for each instruction, which takes time
-    // and space quadratic in the length of the method.  A method that has no JSR or RET has no
-    // subroutines, so the chains of its instructions can stay empty.
+    // BCEL stores a copy of the execution chain for each instruction, which takes time and space
+    // quadratic in the length of the method.  The chain has two uses:  to find the subroutine
+    // (JSR ... RET) that an instruction is executing in, and to show the execution flow in
+    // diagnostic messages, such as the message of a StructuralCodeConstraintException.  A method
+    // that has no JSR or RET has no subroutines, so the chains of its instructions stay empty.
+    // As a result, diagnostic messages about such a method omit the execution flow.
     final boolean hasSubroutines = hasSubroutines(m);
 
     execute(start, vanillaFrame, new ArrayList<InstructionContext>(), icv, ev);
