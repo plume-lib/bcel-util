@@ -210,6 +210,11 @@ public final class StackVer {
       final ExecutionVisitor ev) {
     final Random random = new Random();
     final InstructionContextQueue icq = new InstructionContextQueue();
+    // The execution chain is used only to find the subroutine (JSR ... RET) that an instruction
+    // is executing in.  BCEL stores a copy of the chain for each instruction, which takes time
+    // and space quadratic in the length of the method.  A method that has no JSR or RET has no
+    // subroutines, so the chains of its instructions can stay empty.
+    final boolean hasSubroutines = hasSubroutines(m);
 
     execute(start, vanillaFrame, new ArrayList<InstructionContext>(), icv, ev);
     // new ArrayList() <=>    no Instruction was executed before
@@ -236,7 +241,9 @@ public final class StackVer {
       @SuppressWarnings("unchecked") // ec is of type ArrayList<InstructionContext>
       final @Growable ArrayList<InstructionContext> newchain =
           (@Growable ArrayList<InstructionContext>) (ec.clone());
-      newchain.add(u);
+      if (hasSubroutines) {
+        newchain.add(u);
+      }
 
       if ((u.getInstruction().getInstruction()) instanceof RET ret) {
         // System.err.println(u);
@@ -523,6 +530,21 @@ public final class StackVer {
   // public int getMethodNo() {
   //   return method_no;
   // }
+
+  /**
+   * Returns true if the given method contains a JSR, JSR_W, or RET instruction.
+   *
+   * @param m a method
+   * @return true if {@code m} contains a JSR, JSR_W, or RET instruction
+   */
+  private static boolean hasSubroutines(MethodGen m) {
+    for (InstructionHandle ih = m.getInstructionList().getStart(); ih != null; ih = ih.getNext()) {
+      if (ih.getInstruction() instanceof JsrInstruction || ih.getInstruction() instanceof RET) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /** Like InstructionContext.execute, but also sets stackTypes. */
   boolean execute(

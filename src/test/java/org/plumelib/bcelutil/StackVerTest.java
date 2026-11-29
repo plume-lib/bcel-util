@@ -4,8 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.plumelib.bcelutil.Fixtures.methodGen;
 
+import org.apache.bcel.Const;
 import org.apache.bcel.classfile.Method;
+import org.apache.bcel.generic.ClassGen;
+import org.apache.bcel.generic.InstructionConst;
+import org.apache.bcel.generic.InstructionList;
 import org.apache.bcel.generic.MethodGen;
+import org.apache.bcel.generic.Type;
 import org.apache.bcel.verifier.VerificationResult;
 import org.apache.bcel.verifier.structurals.OperandStack;
 import org.junit.jupiter.api.Test;
@@ -95,5 +100,40 @@ final class StackVerTest {
     // parseOrDefault is static and takes (String, int), so those are locals 0 and 1 on entry.
     String printed = sv.get_stackTypes().toString();
     assertTrue(printed.contains("locals: {java.lang.String, int"), printed);
+  }
+
+  @Test
+  void aLongStraightLineMethodIsVerifiedInLinearSpace() {
+    // 60000 nops, then "iconst_0; ireturn": 60002 bytes, just under the JVM's 64K code-size limit.
+    // Keeping, for each instruction, a copy of the execution chain that leads to it would take
+    // about 60000 * 60000 / 2 references -- more than 7GB, which exceeds the test JVM's heap.
+    int nops = 60000;
+    ClassGen cg =
+        new ClassGen("Huge", "java.lang.Object", "Huge.java", Const.ACC_PUBLIC, new String[0]);
+    InstructionList il = new InstructionList();
+    for (int i = 0; i < nops; i++) {
+      il.append(InstructionConst.NOP);
+    }
+    il.append(InstructionConst.ICONST_0);
+    il.append(InstructionConst.IRETURN);
+    // StackVer records the stack at each instruction's offset, so the offsets must be set.
+    il.setPositions();
+    MethodGen mg =
+        new MethodGen(
+            Const.ACC_PUBLIC | Const.ACC_STATIC,
+            Type.INT,
+            Type.NO_ARGS,
+            new String[0],
+            "huge",
+            "Huge",
+            il,
+            cg.getConstantPool());
+    mg.setMaxStack();
+    mg.setMaxLocals();
+
+    StackVer sv = new StackVer();
+    assertEquals(VerificationResult.VERIFIED_OK, sv.do_stack_ver(mg).getStatus());
+    // The ireturn, at offset nops + 1, has the int that it returns on the stack.
+    assertEquals("int", sv.get_stackTypes().get(nops + 1).peek().toString());
   }
 }

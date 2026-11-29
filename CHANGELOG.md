@@ -9,6 +9,8 @@
   - renamed `build_il()` to `buildIl()`
   - renamed `delete_instructions()` to `deleteInstructions()`
 - Deprecated `BcelUtil.javaVersion`; use `Runtime.version().feature()` instead.
+- `StackVer` takes linear rather than quadratic time and space for a method
+  that has no subroutines (JSR or RET instructions).
 
 ## 2.0.0 (2026-08-05)
 
