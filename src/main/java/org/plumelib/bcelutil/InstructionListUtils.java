@@ -125,14 +125,14 @@ public abstract class InstructionListUtils extends StackMapUtils {
   protected final void appendInst(InstructionList il, Instruction inst) {
 
     // System.out.println ("append_inst: " + inst.getClass().getName());
-    if (inst instanceof LOOKUPSWITCH ls) {
-      il.append(new LOOKUPSWITCH(ls.getMatchs(), ls.getTargets(), ls.getTarget()));
-    } else if (inst instanceof TABLESWITCH ts) {
-      il.append(new TABLESWITCH(ts.getMatchs(), ts.getTargets(), ts.getTarget()));
-    } else if (inst instanceof IfInstruction ifi) {
-      il.append(InstructionFactory.createBranchInstruction(inst.getOpcode(), ifi.getTarget()));
-    } else {
-      il.append(inst);
+    switch (inst) {
+      case LOOKUPSWITCH ls ->
+          il.append(new LOOKUPSWITCH(ls.getMatchs(), ls.getTargets(), ls.getTarget()));
+      case TABLESWITCH ts ->
+          il.append(new TABLESWITCH(ts.getMatchs(), ts.getTargets(), ts.getTarget()));
+      case IfInstruction ifi ->
+          il.append(InstructionFactory.createBranchInstruction(inst.getOpcode(), ifi.getTarget()));
+      default -> il.append(inst);
     }
   }
 
