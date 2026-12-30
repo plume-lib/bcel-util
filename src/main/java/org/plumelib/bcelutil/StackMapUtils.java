@@ -23,12 +23,14 @@ import org.apache.bcel.generic.LoadInstruction;
 import org.apache.bcel.generic.LocalVariableGen;
 import org.apache.bcel.generic.LocalVariableInstruction;
 import org.apache.bcel.generic.MethodGen;
+import org.apache.bcel.generic.NEW;
 import org.apache.bcel.generic.ObjectType;
 import org.apache.bcel.generic.RET;
 import org.apache.bcel.generic.StoreInstruction;
 import org.apache.bcel.generic.Type;
 import org.apache.bcel.verifier.VerificationResult;
 import org.apache.bcel.verifier.structurals.OperandStack;
+import org.apache.bcel.verifier.structurals.UninitializedObjectType;
 import org.checkerframework.checker.index.qual.IndexOrLow;
 import org.checkerframework.checker.index.qual.NonNegative;
 import org.checkerframework.checker.interning.qual.InternedDistinct;
@@ -783,6 +785,30 @@ public abstract class StackMapUtils {
   }
 
   /**
+   * Returns the type to use, in the local variable table, for a local variable whose type in a
+   * stack map entry is {@code smt}. A local variable table cannot represent an uninitialized
+   * object, so for such an object, this method returns the type that the object has after it is
+   * initialized.
+   *
+   * @param mgen a method whose instructions have not been modified since the stack map entry was
+   *     created
+   * @param smt the type of a local variable in a stack map entry of {@code mgen}
+   * @return the type to use in the local variable table, or null if {@code smt} is undefined
+   */
+  private @Nullable Type localVariableType(MethodGen mgen, StackMapType smt) {
+    return switch (smt.getType()) {
+      // The object that a constructor is initializing, before the call to `this()` or `super()`.
+      case Const.ITEM_InitObject -> new ObjectType(mgen.getClassName());
+      // The result of the NEW instruction at offset `smt.getIndex()`.
+      case Const.ITEM_NewObject -> {
+        InstructionHandle newInst = mgen.getInstructionList().findHandle(smt.getIndex());
+        yield ((NEW) newInst.getInstruction()).getLoadClassType(pool);
+      }
+      default -> generateTypeFromStackMapType(smt);
+    };
+  }
+
+  /**
    * Returns the operand size of this type (2 for long and double, 1 otherwise).
    *
    * @param smt a StackMapType object
@@ -1345,7 +1371,7 @@ public abstract class StackMapUtils {
           int runningOffset = 0;
           for (StackMapType smt : typesOfActiveLocals) {
             if (runningOffset == offset) {
-              liveType = generate_Type_from_StackMapType(smt);
+              liveType = localVariableType(mgen, smt);
               break;
             }
             runningOffset += getSize(smt);
@@ -1612,6 +1638,10 @@ public abstract class StackMapUtils {
     // convert returnAddress to Object
     if (liveRangeType.getType() == Const.T_ADDRESS) {
       liveRangeType = Type.OBJECT;
+    }
+    // BCEL cannot write an uninitialized object type to the local variable table.
+    if (liveRangeType instanceof UninitializedObjectType uninitialized) {
+      liveRangeType = uninitialized.getInitialized();
     }
     LocalVariableGen newLvg =
         mgen.addLocalVariable(
