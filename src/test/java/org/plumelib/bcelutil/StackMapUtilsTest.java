@@ -168,7 +168,7 @@ final class StackMapUtilsTest {
     /**
      * Creates an UninitializedLocals.
      *
-     * @param value the value of the new object
+     * @param value an integer to store in the new object
      */
     public UninitializedLocals(int value) {
       this.value = value;
@@ -179,7 +179,7 @@ final class StackMapUtilsTest {
      * before calling {@code this(int)}.
      *
      * @param s a string that might represent an integer
-     * @param useFallback if true, use the value 1 rather than parsing {@code s}
+     * @param useFallback true if the constructor uses the value 1 rather than parsing {@code s}
      */
     public UninitializedLocals(String s, boolean useFallback) {
       this(
@@ -200,7 +200,7 @@ final class StackMapUtilsTest {
      * local variable.
      *
      * @param s a string that might represent an integer
-     * @param useFallback if true, use the capacity 1 rather than parsing {@code s}
+     * @param useFallback true if this method uses the capacity 1 rather than parsing {@code s}
      * @return a new StringBuilder
      */
     public static StringBuilder create(String s, boolean useFallback) {
@@ -247,7 +247,7 @@ final class StackMapUtilsTest {
    * Returns the method of {@link UninitializedLocals} that has the given name and whose first
    * parameter is a String.
    *
-   * @param name the name of the method to return
+   * @param name a method name, such as "create"
    * @return the method named {@code name} whose first parameter is a String
    * @throws ClassNotFoundException if BCEL cannot read the class
    */

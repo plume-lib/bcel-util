@@ -790,8 +790,8 @@ public abstract class StackMapUtils {
    * object, so for such an object, this method returns the type that the object has after it is
    * initialized.
    *
-   * @param mgen a method whose instructions have not been modified since the stack map entry was
-   *     created
+   * @param mgen a method whose instructions no client has modified since {@link
+   *     #setCurrentStackMapTable} read the stack map table of the method
    * @param smt the type of a local variable in a stack map entry of {@code mgen}
    * @return the type to use in the local variable table, or null if {@code smt} is undefined
    */
