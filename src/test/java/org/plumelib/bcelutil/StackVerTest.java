@@ -6,8 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.plumelib.bcelutil.Fixtures.methodGen;
 
 import org.apache.bcel.Const;
-import org.apache.bcel.Repository;
-import org.apache.bcel.classfile.JavaClass;
 import org.apache.bcel.classfile.Method;
 import org.apache.bcel.generic.ClassGen;
 import org.apache.bcel.generic.CodeExceptionGen;
@@ -20,7 +18,6 @@ import org.apache.bcel.verifier.VerificationResult;
 import org.apache.bcel.verifier.structurals.LocalVariables;
 import org.apache.bcel.verifier.structurals.OperandStack;
 import org.apache.bcel.verifier.structurals.UninitializedObjectType;
-import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
 /** Tests for {@link StackVer}. */
@@ -110,53 +107,9 @@ final class StackVerTest {
     assertTrue(printed.contains("locals: {java.lang.String, int"), printed);
   }
 
-  /** A class whose method stores an uninitialized object in a local variable. */
-  public static final class UninitializedLocalInTry {
-
-    /** Do not instantiate. */
-    private UninitializedLocalInTry() {
-      throw new Error("Do not instantiate");
-    }
-
-    /**
-     * Returns a new StringBuilder, or null if its capacity would be negative. The compiled code
-     * stores the uninitialized StringBuilder in a local variable, because an argument to the
-     * constructor is a {@code switch} expression that contains a {@code try} statement. The handler
-     * of the outer {@code try} statement is reachable both from code before that store and from
-     * code after it.
-     *
-     * @param s a string that might represent an integer
-     * @param useFallback true if this method uses the capacity 1 rather than parsing {@code s}
-     * @return a new StringBuilder, or null
-     */
-    public static @Nullable StringBuilder create(String s, boolean useFallback) {
-      try {
-        return new StringBuilder(
-            switch (useFallback ? 1 : 0) {
-              case 0 -> {
-                try {
-                  yield Integer.parseInt(s);
-                } catch (NumberFormatException e) {
-                  yield 2;
-                }
-              }
-              default -> 1;
-            });
-      } catch (NegativeArraySizeException e) {
-        return null;
-      }
-    }
-  }
-
   @Test
   void aHandlerIsReachableWithAndWithoutAnUninitializedLocal() throws ClassNotFoundException {
-    JavaClass javaClass = Repository.lookupClass(UninitializedLocalInTry.class);
-    ClassGen cg = new ClassGen(javaClass);
-    Method create =
-        Fixtures.nonNull(
-            cg.containsMethod("create", "(Ljava/lang/String;Z)Ljava/lang/StringBuilder;"),
-            "method create");
-    MethodGen mg = new MethodGen(create, cg.getClassName(), cg.getConstantPool());
+    MethodGen mg = StackMapUtilsTest.uninitializedLocalsMethod("createWithinTry");
     StackVer sv = new StackVer();
     VerificationResult vr = sv.do_stack_ver(mg);
     assertEquals(VerificationResult.VERIFIED_OK, vr.getStatus(), vr::getMessage);

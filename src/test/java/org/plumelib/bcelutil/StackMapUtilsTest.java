@@ -27,6 +27,7 @@ import org.apache.bcel.generic.InstructionList;
 import org.apache.bcel.generic.MethodGen;
 import org.apache.bcel.generic.ObjectType;
 import org.apache.bcel.generic.Type;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -216,6 +217,33 @@ final class StackMapUtilsTest {
             default -> 1;
           });
     }
+
+    /**
+     * Returns a new StringBuilder, or null if its capacity would be negative. The compiled code
+     * stores the uninitialized StringBuilder in a local variable. The handler of the outer {@code
+     * try} statement is reachable both from code before that store and from code after it.
+     *
+     * @param s a string that might represent an integer
+     * @param useFallback true if this method uses the capacity 1 rather than parsing {@code s}
+     * @return a new StringBuilder, or null
+     */
+    public static @Nullable StringBuilder createWithinTry(String s, boolean useFallback) {
+      try {
+        return new StringBuilder(
+            switch (useFallback ? 1 : 0) {
+              case 0 -> {
+                try {
+                  yield Integer.parseInt(s);
+                } catch (NumberFormatException e) {
+                  yield 2;
+                }
+              }
+              default -> 1;
+            });
+      } catch (NegativeArraySizeException e) {
+        return null;
+      }
+    }
   }
 
   /**
@@ -251,7 +279,7 @@ final class StackMapUtilsTest {
    * @return the method named {@code name} whose first parameter is a String
    * @throws ClassNotFoundException if BCEL cannot read the class
    */
-  private static MethodGen uninitializedLocalsMethod(String name) throws ClassNotFoundException {
+  static MethodGen uninitializedLocalsMethod(String name) throws ClassNotFoundException {
     JavaClass javaClass = Repository.lookupClass(UninitializedLocals.class);
     ClassGen cg = new ClassGen(javaClass);
     for (Method m : javaClass.getMethods()) {
@@ -265,6 +293,12 @@ final class StackMapUtilsTest {
   @Test
   void stackMapEntryHasLocalWithUninitializedObject() throws Exception {
     checkNewLocal(uninitializedLocalsMethod("create"), new ObjectType("java.lang.StringBuilder"));
+  }
+
+  @Test
+  void stackMapEntryHasLocalWithUninitializedObjectWithinTry() throws Exception {
+    checkNewLocal(
+        uninitializedLocalsMethod("createWithinTry"), new ObjectType("java.lang.StringBuilder"));
   }
 
   @Test
