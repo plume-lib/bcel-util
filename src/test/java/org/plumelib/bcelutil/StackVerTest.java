@@ -5,20 +5,22 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.plumelib.bcelutil.Fixtures.methodGen;
 
-import java.util.Arrays;
 import org.apache.bcel.Const;
 import org.apache.bcel.Repository;
 import org.apache.bcel.classfile.JavaClass;
 import org.apache.bcel.classfile.Method;
 import org.apache.bcel.generic.ClassGen;
+import org.apache.bcel.generic.CodeExceptionGen;
 import org.apache.bcel.generic.InstructionConst;
 import org.apache.bcel.generic.InstructionList;
 import org.apache.bcel.generic.MethodGen;
+import org.apache.bcel.generic.ObjectType;
 import org.apache.bcel.generic.Type;
 import org.apache.bcel.verifier.VerificationResult;
 import org.apache.bcel.verifier.structurals.LocalVariables;
 import org.apache.bcel.verifier.structurals.OperandStack;
 import org.apache.bcel.verifier.structurals.UninitializedObjectType;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
 /** Tests for {@link StackVer}. */
@@ -127,7 +129,7 @@ final class StackVerTest {
      * @param useFallback true if this method uses the capacity 1 rather than parsing {@code s}
      * @return a new StringBuilder, or null
      */
-    public static StringBuilder create(String s, boolean useFallback) {
+    public static @Nullable StringBuilder create(String s, boolean useFallback) {
       try {
         return new StringBuilder(
             switch (useFallback ? 1 : 0) {
@@ -151,10 +153,9 @@ final class StackVerTest {
     JavaClass javaClass = Repository.lookupClass(UninitializedLocalInTry.class);
     ClassGen cg = new ClassGen(javaClass);
     Method create =
-        Arrays.stream(javaClass.getMethods())
-            .filter(m -> m.getName().equals("create"))
-            .findFirst()
-            .orElseThrow();
+        Fixtures.nonNull(
+            cg.containsMethod("create", "(Ljava/lang/String;Z)Ljava/lang/StringBuilder;"),
+            "method create");
     MethodGen mg = new MethodGen(create, cg.getClassName(), cg.getConstantPool());
     StackVer sv = new StackVer();
     VerificationResult vr = sv.do_stack_ver(mg);
@@ -162,14 +163,10 @@ final class StackVerTest {
 
     // The handler of the inner `try` statement loads the uninitialized object from its local
     // variable, so StackVer must not discard the type of that variable at every handler.
-    int innerHandlerOffset =
-        Arrays.stream(mg.getExceptionHandlers())
-            .filter(h -> h.getCatchType().getClassName().equals("java.lang.NumberFormatException"))
-            .findFirst()
-            .orElseThrow()
-            .getHandlerPC()
-            .getPosition();
-    LocalVariables atInnerHandler = sv.get_stackTypes().localVariableses[innerHandlerOffset];
+    CodeExceptionGen innerHandler = mg.getExceptionHandlers()[0];
+    assertEquals(new ObjectType("java.lang.NumberFormatException"), innerHandler.getCatchType());
+    LocalVariables atInnerHandler =
+        sv.get_stackTypes().localVariableses[innerHandler.getHandlerPC().getPosition()];
     assertInstanceOf(UninitializedObjectType.class, atInnerHandler.get(2));
   }
 
