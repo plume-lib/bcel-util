@@ -13,6 +13,8 @@
   no longer records execution chains, which took time and space quadratic in
   the length of the method.  As a result, a `StackVer` rejection message for
   such a method does not show the execution flow that led to the error.
+- `StackVer` accepts a method in which control flow paths that join disagree
+  about whether a local variable holds an uninitialized object.
 
 ## 2.0.0 (2026-08-05)
 

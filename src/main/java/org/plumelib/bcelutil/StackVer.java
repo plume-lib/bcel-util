@@ -161,6 +161,55 @@ public final class StackVer {
     }
   } // end Inner Class InstructionContextQueue
 
+  /**
+   * The local variables of a stack frame. Unlike its superclass, this class permits control flow
+   * paths to disagree about whether a local variable holds an uninitialized object. No valid method
+   * reads such a local variable after the paths join, so its type becomes {@code Type.UNKNOWN}.
+   *
+   * <p>For example, javac stores an uninitialized object in a local variable if an argument to a
+   * constructor is a {@code switch} expression that contains a {@code try} statement. If that code
+   * is within another {@code try} statement, then control can reach the handler of the outer {@code
+   * try} statement both before and after the store.
+   */
+  private static final class MergeableLocalVariables extends LocalVariables {
+
+    /**
+     * Creates a MergeableLocalVariables in which the type of every local variable is unknown.
+     *
+     * @param maxLocals the number of local variable slots
+     */
+    MergeableLocalVariables(final @NonNegative int maxLocals) {
+      super(maxLocals);
+    }
+
+    // BCEL calls `merge` on a clone of the initial frame's local variables, so a clone must have
+    // the same run-time class as the original.
+    @Override
+    public Object clone() {
+      final MergeableLocalVariables result = new MergeableLocalVariables(maxLocals());
+      for (int i = 0; i < maxLocals(); i++) {
+        result.set(i, get(i));
+      }
+      return result;
+    }
+
+    @Override
+    public void merge(final LocalVariables other) {
+      final LocalVariables otherCopy = other.getClone();
+      for (int i = 0; i < maxLocals(); i++) {
+        final Type thisType = get(i);
+        final Type otherType = otherCopy.get(i);
+        if ((thisType instanceof UninitializedObjectType
+                || otherType instanceof UninitializedObjectType)
+            && !thisType.equals(otherType)) {
+          set(i, Type.UNKNOWN);
+          otherCopy.set(i, Type.UNKNOWN);
+        }
+      }
+      super.merge(otherCopy);
+    }
+  }
+
   /** In DEBUG mode, the verification algorithm is not randomized. */
   private static final boolean DEBUG = true;
 
@@ -476,7 +525,9 @@ public final class StackVer {
         final ControlFlowGraph cfg = new ControlFlowGraph(mg, false);
 
         // Build the initial frame situation for this method.
-        final Frame f = new Frame(mg.getMaxLocals(), mg.getMaxStack());
+        final Frame f =
+            new Frame(
+                new MergeableLocalVariables(mg.getMaxLocals()), new OperandStack(mg.getMaxStack()));
         if (!mg.isStatic()) {
           if (mg.getName().equals(Const.CONSTRUCTOR_NAME)) {
             Frame.setThis(new UninitializedObjectType(new ObjectType(mg.getClassName())));
