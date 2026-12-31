@@ -182,10 +182,10 @@ public final class StackVer {
       super(maxLocals);
     }
 
-    // BCEL calls `merge` on a clone of the initial frame's local variables, so a clone must have
+    // BCEL uses `getClone` to copy a frame, and it calls `merge` on the copy, so the copy must have
     // the same run-time class as the original.
     @Override
-    public Object clone() {
+    public LocalVariables getClone() {
       final MergeableLocalVariables result = new MergeableLocalVariables(maxLocals());
       for (int i = 0; i < maxLocals(); i++) {
         result.set(i, get(i));
