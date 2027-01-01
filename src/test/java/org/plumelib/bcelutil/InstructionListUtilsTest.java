@@ -14,6 +14,7 @@ import org.apache.bcel.generic.InstructionConst;
 import org.apache.bcel.generic.InstructionHandle;
 import org.apache.bcel.generic.InstructionList;
 import org.apache.bcel.generic.MethodGen;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
 /** Tests for {@link InstructionListUtils}. */
@@ -47,8 +48,8 @@ final class InstructionListUtilsTest {
   /**
    * A class that the tests modify. A test replaces one instruction of a method. That instruction is
    * the first call to a static method, or the last instruction if the method does not call a static
-   * method. In most of the methods, that instruction is at a boundary of the live range of some
-   * local variable, and the new code contains branches.
+   * method. In most of the tests, the new code contains branches, so that the modified method needs
+   * new stack map entries.
    */
   public static final class MethodsToModify {
 
@@ -140,6 +141,62 @@ final class InstructionListUtilsTest {
         }
         n++;
       }
+    }
+
+    /**
+     * Returns {@code ten() + 2 * p}. A local variable that occupies 2 slots is live at the call,
+     * and so is a local variable with a higher index.
+     *
+     * @param p an integer
+     * @return {@code ten() + 2 * p}
+     */
+    public static long wideLocal(int p) {
+      long wide = p;
+      int narrow = p;
+      long t = ten();
+      return t + wide + narrow;
+    }
+
+    /**
+     * Returns {@code ten() + 2 * p + 3}, if {@code p} is positive. At the call, {@code s} is live.
+     * It uses the same slot as {@code x}, which is live at the last stack map entry before the
+     * call.
+     *
+     * @param p a positive integer
+     * @return {@code ten() + 2 * p + 3}
+     */
+    public static long slotChangesType(int p) {
+      int sum = p;
+      {
+        int x = p;
+        if (p > 0) {
+          x++;
+        }
+        sum += x;
+      }
+      String s = "ab";
+      return s.length() + ten() + sum;
+    }
+
+    /**
+     * Returns {@code v} if {@code s} is null, and {@code -v} otherwise.
+     *
+     * @param s a string
+     * @param v an integer
+     * @return {@code v} if {@code s} is null, and {@code -v} otherwise
+     */
+    public static long negateIfNonNull(@Nullable String s, long v) {
+      return s == null ? v : -v;
+    }
+
+    /**
+     * Returns {@code ten() + p}. At the call to {@code ten()}, null is on the operand stack.
+     *
+     * @param p an integer
+     * @return {@code ten() + p}
+     */
+    public static long nullOnStack(int p) {
+      return negateIfNonNull(null, ten()) + p;
     }
 
     /**
@@ -289,6 +346,21 @@ final class InstructionListUtilsTest {
               return newIl;
             });
     assertEquals(11L, result);
+  }
+
+  @Test
+  void replaceInstructionWithWideLocal() throws Exception {
+    assertEquals(11L, replaceCallAndRun("wideLocal", 5));
+  }
+
+  @Test
+  void replaceInstructionAfterSlotChangesType() throws Exception {
+    assertEquals(14L, replaceCallAndRun("slotChangesType", 5));
+  }
+
+  @Test
+  void replaceInstructionWithNullOnStack() throws Exception {
+    assertEquals(6L, replaceCallAndRun("nullOnStack", 5));
   }
 
   @Test

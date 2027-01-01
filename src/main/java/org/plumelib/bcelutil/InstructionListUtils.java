@@ -1,6 +1,9 @@
 package org.plumelib.bcelutil;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
 import org.apache.bcel.Const;
 import org.apache.bcel.classfile.StackMapEntry;
 import org.apache.bcel.classfile.StackMapType;
@@ -108,6 +111,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 @SuppressWarnings("nullness")
 public abstract class InstructionListUtils extends StackMapUtils {
+
+  /** Compares stack map types that use the same constant pool. */
+  private static final Comparator<StackMapType> stackMapTypeComparator =
+      Comparator.comparingInt(StackMapType::getType).thenComparingInt(StackMapType::getIndex);
 
   /** Create a new InstructionListUtils. */
   public InstructionListUtils() {
@@ -399,9 +406,12 @@ public abstract class InstructionListUtils extends StackMapUtils {
    * within the method. There may be gaps ("Bogus" or non-live slots) so we can't just count the
    * number of live variables, we must find the max index of all the live variables.
    *
+   * <p>As in a stack map entry, a long or double is one element of the result, even though it
+   * occupies two slots.
+   *
    * @param mg MethodGen for the current method
    * @param location the code location to be evaluated
-   * @return an array of StackMapType describing the live locals at location
+   * @return the types of the live locals at location, in order of increasing index
    */
   protected final StackMapType[] calculateLiveLocalTypes(MethodGen mg, int location) {
     int maxLocalIndex = -1;
@@ -416,7 +426,11 @@ public abstract class InstructionListUtils extends StackMapUtils {
         }
       }
     }
-    return Arrays.copyOf(localMapTypes, maxLocalIndex + 1);
+    List<StackMapType> result = new ArrayList<>();
+    for (int i = 0; i <= maxLocalIndex; i += getSize(localMapTypes[i])) {
+      result.add(localMapTypes[i]);
+    }
+    return result.toArray(new StackMapType[0]);
   }
 
   /**
@@ -644,27 +658,31 @@ public abstract class InstructionListUtils extends StackMapUtils {
           // possibility that the compiler has already allocated extra local items
           // that it plans to identify in a subsequent StackMap APPEND entry.
 
-          // First, let's calculate the number and types of the live locals.
+          // First, let's calculate the types of the live locals, both here and at the last stack
+          // map entry prior to the inserted code (or at the start of the method, if there is none).
           StackMapType[] localMapTypes = calculateLiveLocalTypes(mg, curLoc);
-          int localMapIndex = localMapTypes.length;
+          StackMapType[] previousLocalMapTypes =
+              calculateLiveLocalTypes(mg, Math.max(runningOffset, 0));
 
-          // localMapIndex now contains the number of live locals.
           // numberActiveLocals has been calculated from the existing StackMap.
-          // If these two are equal, we should be ok.
-          // If not, we need FULL stack maps.  The difference is negative if the scope of a local
-          // ended after the last stack map entry prior to the inserted code.
-          int numberExtraLocals = localMapIndex - numberActiveLocals;
+          // If the live locals have not changed since the last stack map entry, we should be ok.
+          // If they have changed, we need FULL stack maps.  The number of locals can be smaller
+          // than numberActiveLocals, if the scope of a local ended after that entry.  The number
+          // can be unchanged even though the types differ, if a new local reuses the slot of an old
+          // one.
+          boolean needFullMaps =
+              localMapTypes.length != numberActiveLocals
+                  || !Arrays.equals(localMapTypes, previousLocalMapTypes, stackMapTypeComparator);
 
           // Copy any existing stack maps prior to inserted code.
           System.arraycopy(stackMapTable, 0, newStackMapTable, 0, newIndex);
 
-          boolean needFullMaps = false;
           OperandStack stack;
           for (int i = 0; i < targetCount; i++) {
             stack = stackTypes.get(targetOffsets[i]);
             debugInstrument.log("stack: %s %n", stack);
 
-            if (numberExtraLocals == 0 && stack.size() == 1 && !needFullMaps) {
+            if (stack.size() == 1 && !needFullMaps) {
               // the simple case
               StackMapType stackMapType0 = generateStackMapTypeFromType(stack.peek(0));
               StackMapType[] stackMapTypes0 = {stackMapType0};
