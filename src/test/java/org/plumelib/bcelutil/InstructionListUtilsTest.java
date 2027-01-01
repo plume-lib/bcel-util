@@ -179,6 +179,28 @@ final class InstructionListUtilsTest {
     }
 
     /**
+     * Returns {@code ten() + 2 * p + 3}, if {@code p} is positive. At the call, {@code s} is live.
+     * It uses the same slot as {@code x}, which is live at the last stack map entry before the
+     * call. After the call, an uninitialized object is on the operand stack at a branch target.
+     *
+     * @param p a positive integer
+     * @return {@code ten() + 2 * p + 3}
+     */
+    public static long uninitializedOnStackAfterSlotChangesType(int p) {
+      int sum = p;
+      {
+        int x = p;
+        if (p > 0) {
+          x++;
+        }
+        sum += x;
+      }
+      String s = "ab";
+      long t = ten();
+      return new StringBuilder(p > 0 ? sum : 1).capacity() + s.length() + t;
+    }
+
+    /**
      * Returns {@code v} if {@code s} is null, and {@code -v} otherwise.
      *
      * @param s a string
@@ -298,8 +320,10 @@ final class InstructionListUtilsTest {
     subject.pool = cg.getConstantPool();
     subject.setCurrentStackMapTable(mg, cg.getMajor());
     subject.fixLocalVariableTable(mg);
+    subject.buildUninitializedNewMap(il);
     InstructionHandle ih = chooser.apply(il);
     subject.replaceInstructions(mg, il, ih, replacer.apply(ih));
+    subject.updateUninitializedNewOffsets(il);
     subject.createNewStackMapAttribute(mg);
     mg.setMaxStack();
     mg.setMaxLocals();
@@ -356,6 +380,11 @@ final class InstructionListUtilsTest {
   @Test
   void replaceInstructionAfterSlotChangesType() throws Exception {
     assertEquals(14L, replaceCallAndRun("slotChangesType", 5));
+  }
+
+  @Test
+  void replaceInstructionBeforeUninitializedOnStack() throws Exception {
+    assertEquals(14L, replaceCallAndRun("uninitializedOnStackAfterSlotChangesType", 5));
   }
 
   @Test

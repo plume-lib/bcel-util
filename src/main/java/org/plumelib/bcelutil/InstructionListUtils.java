@@ -757,18 +757,18 @@ public abstract class InstructionListUtils extends StackMapUtils {
 
             // Now we can copy the remaining stack map entries.
             if (needFullMaps) {
-              // Must convert all remaining stack map entries to FULL.
+              // Must convert all remaining stack map entries to FULL.  The new code does not affect
+              // the operand stack at any of them, so retain each entry's stack types.  Those types
+              // can include an uninitialized object, which calculateLiveStackTypes does not handle.
               while (remainder > 0) {
                 int stackMapOffset = stackMapTable[newIndex].getByteCodeOffset();
                 runningOffset = runningOffset + stackMapOffset + 1;
-                stack = stackTypes.get(runningOffset);
-                // System.out.printf("runningOffset: %d, stack: %s%n", runningOffset, stack);
                 newStackMapTable[newIndex + targetCount] =
                     new StackMapEntry(
                         Const.FULL_FRAME,
                         stackMapOffset,
                         calculateLiveLocalTypes(mg, runningOffset),
-                        calculateLiveStackTypes(stack),
+                        stackMapTable[newIndex].getTypesOfStackItems(),
                         pool.getConstantPool());
                 newIndex++;
                 remainder--;
