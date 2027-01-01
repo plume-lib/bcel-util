@@ -45,15 +45,15 @@ final class InstructionListUtilsTest {
   }
 
   /**
-   * A class that the tests modify. A test replaces one instruction of a method by code that
-   * contains branches. That instruction is at a boundary of the live range of some local variable.
-   * It is the first call to {@link #ten}, or the last instruction if the method does not call
-   * {@link #ten}.
+   * A class that the tests modify. A test replaces one instruction of a method. That instruction is
+   * the first call to a static method, or the last instruction if the method does not call a static
+   * method. In most of the methods, that instruction is at a boundary of the live range of some
+   * local variable, and the new code contains branches.
    */
-  public static final class LiveRanges {
+  public static final class MethodsToModify {
 
     /** Do not instantiate. */
-    private LiveRanges() {
+    private MethodsToModify() {
       throw new Error("Do not instantiate");
     }
 
@@ -141,6 +141,30 @@ final class InstructionListUtilsTest {
         n++;
       }
     }
+
+    /**
+     * Throws IllegalStateException.
+     *
+     * @throws IllegalStateException always
+     */
+    public static void throwException() {
+      throw new IllegalStateException();
+    }
+
+    /**
+     * Returns {@code p}. The {@code try} block contains only one instruction, which is the call.
+     *
+     * @param p an integer
+     * @return {@code p}
+     */
+    public static long callIsWholeTryBlock(int p) {
+      try {
+        throwException();
+      } catch (IllegalStateException e) {
+        return p;
+      }
+      return -1;
+    }
   }
 
   /**
@@ -160,9 +184,9 @@ final class InstructionListUtilsTest {
   }
 
   /**
-   * In a method of {@link LiveRanges}, replaces the first call to {@link LiveRanges#ten} by code
-   * that contains branches and that computes 1. Then loads the resulting class, which verifies it,
-   * and calls the method.
+   * In a method of {@link MethodsToModify}, replaces the first call to {@link MethodsToModify#ten}
+   * by code that contains branches and that computes 1. Then loads the resulting class, which
+   * verifies it, and calls the method.
    *
    * @param name a method name, such as "localStarts"
    * @param arg the argument to pass to the method
@@ -173,21 +197,26 @@ final class InstructionListUtilsTest {
   private static Object replaceCallAndRun(String name, int arg)
       throws IOException, ReflectiveOperationException {
     return replaceAndRun(
-        name,
-        arg,
-        il -> {
-          InstructionHandle call = il.getStart();
-          while (!(call.getInstruction() instanceof INVOKESTATIC)) {
-            call = call.getNext();
-          }
-          return call;
-        },
-        call -> pushOneWithBranches());
+        name, arg, InstructionListUtilsTest::firstStaticCall, call -> pushOneWithBranches());
   }
 
   /**
-   * In a method of {@link LiveRanges}, replaces one instruction. Then loads the resulting class,
-   * which verifies it, and calls the method.
+   * Returns the first call to a static method in {@code il}.
+   *
+   * @param il the instructions of a method that calls a static method
+   * @return the first call to a static method in {@code il}
+   */
+  private static InstructionHandle firstStaticCall(InstructionList il) {
+    InstructionHandle call = il.getStart();
+    while (!(call.getInstruction() instanceof INVOKESTATIC)) {
+      call = call.getNext();
+    }
+    return call;
+  }
+
+  /**
+   * In a method of {@link MethodsToModify}, replaces one instruction. Then loads the resulting
+   * class, which verifies it, and calls the method.
    *
    * @param name a method name, such as "localStarts"
    * @param arg the argument to pass to the method
@@ -203,7 +232,7 @@ final class InstructionListUtilsTest {
       Function<InstructionList, InstructionHandle> chooser,
       Function<InstructionHandle, InstructionList> replacer)
       throws IOException, ReflectiveOperationException {
-    ClassGen cg = new ClassGen(Repository.lookupClass(LiveRanges.class));
+    ClassGen cg = new ClassGen(Repository.lookupClass(MethodsToModify.class));
     Method method = Fixtures.nonNull(cg.containsMethod(name, "(I)J"), "method " + name);
     MethodGen mg = new MethodGen(method, cg.getClassName(), cg.getConstantPool());
     InstructionList il = mg.getInstructionList();
@@ -260,5 +289,21 @@ final class InstructionListUtilsTest {
               return newIl;
             });
     assertEquals(11L, result);
+  }
+
+  @Test
+  void replaceOnlyInstructionOfTryBlock() throws Exception {
+    Object result =
+        replaceAndRun(
+            "callIsWholeTryBlock",
+            5,
+            InstructionListUtilsTest::firstStaticCall,
+            call -> {
+              InstructionList newIl = new InstructionList();
+              newIl.append(InstructionConst.NOP);
+              newIl.append(call.getInstruction());
+              return newIl;
+            });
+    assertEquals(5L, result);
   }
 }

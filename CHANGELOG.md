@@ -16,6 +16,8 @@
 - `InstructionListUtils.replaceInstructions` creates correct stack map entries
   if the replaced instruction is at the start or end of the live range of a
   local variable.
+- `InstructionListUtils.replaceInstructions` keeps all the new code within a
+  `try` block if the replaced instruction is the only one in the `try` block.
 
 ## 2.0.0 (2026-08-05)
 
