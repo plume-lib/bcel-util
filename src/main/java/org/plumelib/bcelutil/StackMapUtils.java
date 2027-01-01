@@ -1248,8 +1248,10 @@ public abstract class StackMapUtils {
         offset = gen_locals(mgen, offset);
         ii--; // need to revisit same local
       } else {
-        newLvg =
-            mgen.addLocalVariable(l.getName(), l.getType(), l.getIndex(), l.getStart(), l.getEnd());
+        // `getEnd()` is non-null even if the local is live to the end of the method, but
+        // `addLocalVariable` creates a local that is live to the end only if its argument is null.
+        InstructionHandle end = l.getLiveToEnd() ? null : l.getEnd();
+        newLvg = mgen.addLocalVariable(l.getName(), l.getType(), l.getIndex(), l.getStart(), end);
         debugInstrument.log(
             "Added local  %s%n",
             newLvg.getIndex() + ": " + newLvg.getName() + ", " + newLvg.getType());

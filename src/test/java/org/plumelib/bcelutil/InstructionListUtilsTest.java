@@ -3,6 +3,7 @@ package org.plumelib.bcelutil;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
+import java.util.function.Function;
 import org.apache.bcel.Repository;
 import org.apache.bcel.classfile.Method;
 import org.apache.bcel.generic.ClassGen;
@@ -33,7 +34,7 @@ final class InstructionListUtilsTest {
     BytesClassLoader() {}
 
     /**
-     * Defines a class.
+     * Defines the class that {@code bytes} represents.
      *
      * @param bytes the contents of a class file
      * @return the class that {@code bytes} represents
@@ -44,9 +45,10 @@ final class InstructionListUtilsTest {
   }
 
   /**
-   * A class that the tests modify. The tests replace the first call to {@link #ten} in a method by
-   * code that contains branches. In each method, that call is at a boundary of the live range of
-   * some local variable.
+   * A class that the tests modify. A test replaces one instruction of a method by code that
+   * contains branches. That instruction is at a boundary of the live range of some local variable.
+   * It is the first call to {@link #ten}, or the last instruction if the method does not call
+   * {@link #ten}.
    */
   public static final class LiveRanges {
 
@@ -121,6 +123,24 @@ final class InstructionListUtilsTest {
       long t = ten();
       return t + result;
     }
+
+    /**
+     * Returns the maximum of {@code p} and 11. The live range of {@code n} extends to the end of
+     * the method. The last instruction is a {@code goto} to the start of the loop, which reads
+     * {@code n}.
+     *
+     * @param p an integer
+     * @return the maximum of {@code p} and 11
+     */
+    public static long localLiveToEnd(int p) {
+      int n = p;
+      while (true) {
+        if (n > 10) {
+          return n;
+        }
+        n++;
+      }
+    }
   }
 
   /**
@@ -152,6 +172,37 @@ final class InstructionListUtilsTest {
    */
   private static Object replaceCallAndRun(String name, int arg)
       throws IOException, ReflectiveOperationException {
+    return replaceAndRun(
+        name,
+        arg,
+        il -> {
+          InstructionHandle call = il.getStart();
+          while (!(call.getInstruction() instanceof INVOKESTATIC)) {
+            call = call.getNext();
+          }
+          return call;
+        },
+        call -> pushOneWithBranches());
+  }
+
+  /**
+   * In a method of {@link LiveRanges}, replaces one instruction. Then loads the resulting class,
+   * which verifies it, and calls the method.
+   *
+   * @param name a method name, such as "localStarts"
+   * @param arg the argument to pass to the method
+   * @param chooser returns the instruction to replace, given the instructions of the method
+   * @param replacer returns the new code, given the instruction to replace
+   * @return the result of the modified method
+   * @throws IOException if there is trouble modifying the method
+   * @throws ReflectiveOperationException if there is trouble reading or calling the method
+   */
+  private static Object replaceAndRun(
+      String name,
+      int arg,
+      Function<InstructionList, InstructionHandle> chooser,
+      Function<InstructionHandle, InstructionList> replacer)
+      throws IOException, ReflectiveOperationException {
     ClassGen cg = new ClassGen(Repository.lookupClass(LiveRanges.class));
     Method method = Fixtures.nonNull(cg.containsMethod(name, "(I)J"), "method " + name);
     MethodGen mg = new MethodGen(method, cg.getClassName(), cg.getConstantPool());
@@ -161,11 +212,8 @@ final class InstructionListUtilsTest {
     subject.pool = cg.getConstantPool();
     subject.setCurrentStackMapTable(mg, cg.getMajor());
     subject.fixLocalVariableTable(mg);
-    InstructionHandle call = il.getStart();
-    while (!(call.getInstruction() instanceof INVOKESTATIC)) {
-      call = call.getNext();
-    }
-    subject.replaceInstructions(mg, il, call, pushOneWithBranches());
+    InstructionHandle ih = chooser.apply(il);
+    subject.replaceInstructions(mg, il, ih, replacer.apply(ih));
     subject.createNewStackMapAttribute(mg);
     mg.setMaxStack();
     mg.setMaxLocals();
@@ -195,5 +243,22 @@ final class InstructionListUtilsTest {
   @Test
   void replaceInstructionAtEndOfLocalAtNonTarget() throws Exception {
     assertEquals(6L, replaceCallAndRun("localEndsAtNonTarget", 5));
+  }
+
+  @Test
+  void replaceLastInstructionWithLocalLiveToEnd() throws Exception {
+    Object result =
+        replaceAndRun(
+            "localLiveToEnd",
+            5,
+            InstructionList::getEnd,
+            last -> {
+              // The new code has no effect, other than that of the instruction that it replaces.
+              InstructionList newIl = pushOneWithBranches();
+              newIl.append(InstructionConst.POP2);
+              newIl.append(new GOTO(((GOTO) last.getInstruction()).getTarget()));
+              return newIl;
+            });
+    assertEquals(11L, result);
   }
 }
