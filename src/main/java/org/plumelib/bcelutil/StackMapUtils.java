@@ -787,8 +787,8 @@ public abstract class StackMapUtils {
   /**
    * Returns the type to use, in the local variable table, for a local variable whose type in a
    * stack map entry is {@code smt}. A local variable table cannot represent an uninitialized
-   * object, so for such an object, this method returns the type that the object has after it is
-   * initialized.
+   * object, so for such an object, this method returns the type that the object has after a
+   * constructor initializes the object.
    *
    * @param mgen a method whose instructions no client has modified since {@link
    *     #setCurrentStackMapTable} read the stack map table of the method
