@@ -1,9 +1,6 @@
 package org.plumelib.bcelutil;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
-import java.util.List;
 import org.apache.bcel.Const;
 import org.apache.bcel.classfile.StackMapEntry;
 import org.apache.bcel.classfile.StackMapType;
@@ -111,10 +108,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 @SuppressWarnings("nullness")
 public abstract class InstructionListUtils extends StackMapUtils {
-
-  /** Compares stack map types that use the same constant pool. */
-  private static final Comparator<StackMapType> stackMapTypeComparator =
-      Comparator.comparingInt(StackMapType::getType).thenComparingInt(StackMapType::getIndex);
 
   /** Create a new InstructionListUtils. */
   public InstructionListUtils() {
@@ -426,11 +419,33 @@ public abstract class InstructionListUtils extends StackMapUtils {
         }
       }
     }
-    List<StackMapType> result = new ArrayList<>();
+    // Remove the second slot of each long or double, by shifting the later elements left.
+    int numLocals = 0;
     for (int i = 0; i <= maxLocalIndex; i += getSize(localMapTypes[i])) {
-      result.add(localMapTypes[i]);
+      localMapTypes[numLocals] = localMapTypes[i];
+      numLocals++;
     }
-    return result.toArray(new StackMapType[0]);
+    return Arrays.copyOf(localMapTypes, numLocals);
+  }
+
+  /**
+   * Returns true if the two arrays contain the same types, in the same order.
+   *
+   * @param types1 an array of types
+   * @param types2 an array of types that use the same constant pool as those in {@code types1}
+   * @return true if the two arrays contain the same types, in the same order
+   */
+  private static boolean sameTypes(StackMapType[] types1, StackMapType[] types2) {
+    if (types1.length != types2.length) {
+      return false;
+    }
+    for (int i = 0; i < types1.length; i++) {
+      if (types1[i].getType() != types2[i].getType()
+          || types1[i].getIndex() != types2[i].getIndex()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -672,7 +687,7 @@ public abstract class InstructionListUtils extends StackMapUtils {
           // one.
           boolean needFullMaps =
               localMapTypes.length != numberActiveLocals
-                  || !Arrays.equals(localMapTypes, previousLocalMapTypes, stackMapTypeComparator);
+                  || !sameTypes(localMapTypes, previousLocalMapTypes);
 
           // Copy any existing stack maps prior to inserted code.
           System.arraycopy(stackMapTable, 0, newStackMapTable, 0, newIndex);
