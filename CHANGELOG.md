@@ -15,6 +15,8 @@
   such a method does not show the execution flow that led to the error.
 - `StackVer` accepts a method in which control flow paths that join disagree
   about whether a local variable holds an uninitialized object.
+- `StackMapUtils.fixLocalVariableTable` creates separate local variables if stack
+  map entries show that a slot's type changes, such as from an object to an integer.
 - `InstructionListUtils.replaceInstructions` creates correct stack map entries
   if the replaced instruction is at the start or end of the live range of a
   local variable.

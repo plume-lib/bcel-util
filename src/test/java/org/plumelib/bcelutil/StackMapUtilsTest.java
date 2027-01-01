@@ -13,14 +13,19 @@ import java.util.Arrays;
 import org.apache.bcel.Const;
 import org.apache.bcel.Repository;
 import org.apache.bcel.classfile.Attribute;
+import org.apache.bcel.classfile.ConstantPool;
 import org.apache.bcel.classfile.LocalVariable;
 import org.apache.bcel.classfile.Method;
+import org.apache.bcel.classfile.StackMap;
 import org.apache.bcel.classfile.StackMapEntry;
 import org.apache.bcel.classfile.StackMapType;
 import org.apache.bcel.generic.ASTORE;
 import org.apache.bcel.generic.ArrayType;
 import org.apache.bcel.generic.ClassGen;
 import org.apache.bcel.generic.ConstantPoolGen;
+import org.apache.bcel.generic.IINC;
+import org.apache.bcel.generic.ILOAD;
+import org.apache.bcel.generic.ISTORE;
 import org.apache.bcel.generic.InstructionConst;
 import org.apache.bcel.generic.InstructionFactory;
 import org.apache.bcel.generic.InstructionHandle;
@@ -444,6 +449,133 @@ final class StackMapUtilsTest {
     cg.addMethod(method);
     Class<?> c = checkNewLocals(cg, method, Type.OBJECT, 0);
     assertEquals(Object.class, invokeStatic(c.getMethod("create")).getClass());
+  }
+
+  @Test
+  void slotChangesFromObjectToIntThenIsUndefined() throws Exception {
+    checkSlotChangesFromObjectToInt(true);
+  }
+
+  @Test
+  void slotChangesFromObjectToIntAndStaysLive() throws Exception {
+    checkSlotChangesFromObjectToInt(false);
+  }
+
+  /**
+   * Tests {@code fixLocalVariableTable} on a method in which slot 0 holds an uninitialized object,
+   * then the same object after initialization, then an integer. The stack map entries for those
+   * three types all have the same number of local variables.
+   *
+   * @param undefineAtEnd if true, the method has a final stack map entry with no local variables
+   * @throws Exception if the method cannot be created, loaded, or run
+   */
+  private void checkSlotChangesFromObjectToInt(boolean undefineAtEnd) throws Exception {
+    ClassGen cg =
+        new ClassGen(
+            "Generated", "java.lang.Object", "Generated.java", Const.ACC_PUBLIC, new String[0]);
+    cg.setMajor(Const.MAJOR_1_8);
+    ConstantPoolGen cpg = cg.getConstantPool();
+    InstructionFactory ifact = new InstructionFactory(cg);
+    InstructionList il = new InstructionList();
+    il.append(InstructionConst.ICONST_0);
+    il.append(new ISTORE(1));
+    InstructionHandle newInst = il.append(ifact.createNew(Type.OBJECT));
+    il.append(InstructionConst.DUP);
+    il.append(new ASTORE(0));
+    InstructionHandle uninitialized =
+        il.append(
+            ifact.createInvoke(
+                "java.lang.Object", "<init>", Type.VOID, Type.NO_ARGS, Const.INVOKESPECIAL));
+    InstructionHandle initialized = il.append(InstructionConst.ICONST_5);
+    il.append(new ISTORE(0));
+    InstructionHandle integer = il.append(new IINC(0, 1));
+    il.append(new ILOAD(0));
+    InstructionHandle end = il.append(InstructionConst.IRETURN);
+    il.setPositions();
+
+    int objectIndex = cpg.addClass("java.lang.Object");
+    int attributeNameIndex = cpg.addUtf8("StackMapTable");
+    ConstantPool cp = cpg.getConstantPool();
+    StackMapType newType = new StackMapType(Const.ITEM_NewObject, newInst.getPosition(), cp);
+    StackMapType objectType = new StackMapType(Const.ITEM_Object, objectIndex, cp);
+    StackMapType intType = new StackMapType(Const.ITEM_Integer, -1, cp);
+    StackMapType[] none = {};
+    StackMapType[] newAndInt = {newType, intType};
+    StackMapType[] objectAndInt = {objectType, intType};
+    StackMapType[] intAndInt = {intType, intType};
+    StackMapEntry[] frames = {
+      fullFrame(-1, uninitialized, newAndInt, new StackMapType[] {newType}, cp),
+      fullFrame(uninitialized.getPosition(), initialized, objectAndInt, none, cp),
+      fullFrame(initialized.getPosition(), integer, intAndInt, none, cp),
+      fullFrame(integer.getPosition(), end, none, new StackMapType[] {intType}, cp)
+    };
+    StackMap stackMap = new StackMap(attributeNameIndex, 0, null, cp);
+    stackMap.setStackMap(undefineAtEnd ? frames : Arrays.copyOf(frames, 3));
+
+    MethodGen mg =
+        new MethodGen(
+            Const.ACC_PUBLIC | Const.ACC_STATIC,
+            Type.INT,
+            Type.NO_ARGS,
+            new String[0],
+            "six",
+            "Generated",
+            il,
+            cpg);
+    mg.addCodeAttribute(stackMap);
+    mg.setMaxLocals();
+    mg.setMaxStack();
+
+    subject.pool = cpg;
+    subject.setCurrentStackMapTable(mg, cg.getMajor());
+    subject.fixLocalVariableTable(mg);
+    subject.createNewStackMapAttribute(mg);
+    Method method = mg.getMethod();
+
+    LocalVariable[] locals =
+        Fixtures.nonNull(method.getLocalVariableTable(), "local variable table")
+            .getLocalVariableTable();
+    String[] slot0 =
+        Arrays.stream(locals)
+            .filter(lv -> lv.getIndex() == 0)
+            .map(
+                lv ->
+                    lv.getSignature()
+                        + " "
+                        + lv.getStartPC()
+                        + "-"
+                        + (lv.getStartPC() + lv.getLength()))
+            .toArray(String[]::new);
+    assertArrayEquals(
+        new String[] {
+          "Ljava/lang/Object; " + uninitialized.getPosition() + "-" + integer.getPosition(),
+          "I " + integer.getPosition() + "-" + end.getPosition()
+        },
+        slot0);
+
+    cg.addMethod(method);
+    Class<?> c = new BytesClassLoader().define(cg.getJavaClass().getBytes());
+    assertEquals(6, invokeStatic(c.getMethod("six")));
+  }
+
+  /**
+   * Returns a full-frame stack map entry.
+   *
+   * @param previousPosition the position of the previous stack map entry, or -1 if there is none
+   * @param ih the instruction that the entry describes
+   * @param locals the types of the local variables
+   * @param stack the types of the operand stack items
+   * @param cp the constant pool
+   * @return a full-frame stack map entry
+   */
+  private static StackMapEntry fullFrame(
+      int previousPosition,
+      InstructionHandle ih,
+      StackMapType[] locals,
+      StackMapType[] stack,
+      ConstantPool cp) {
+    return new StackMapEntry(
+        Const.FULL_FRAME, ih.getPosition() - previousPosition - 1, locals, stack, cp);
   }
 
   // getSize
