@@ -510,14 +510,16 @@ public abstract class InstructionListUtils extends StackMapUtils {
               lvg.setStart(newStart);
             }
           } else if (it instanceof CodeExceptionGen exc) {
+            // These conditions are not mutually exclusive.  For example, `ih` is both the start and
+            // the end of a `try` block that contains only one instruction.  The end is inclusive.
             if (exc.getStartPC() == ih) {
-              exc.updateTarget(ih, newStart);
-            } else if (exc.getEndPC() == ih) {
-              exc.updateTarget(ih, newEnd);
-            } else if (exc.getHandlerPC() == ih) {
+              exc.setStartPC(newStart);
+            }
+            if (exc.getEndPC() == ih) {
+              exc.setEndPC(newEnd);
+            }
+            if (exc.getHandlerPC() == ih) {
               exc.setHandlerPC(newStart);
-            } else {
-              System.out.printf("Malformed CodeException: %s%n", exc);
             }
           } else {
             System.out.printf("unexpected target %s%n", it);
