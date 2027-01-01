@@ -727,6 +727,11 @@ public abstract class StackMapUtils {
    */
   protected final StackMapType generateStackMapTypeFromType(Type t) {
 
+    // The type code of `Type.NULL` is T_OBJECT, but it is not the type of any class.
+    if (t.equals(Type.NULL)) {
+      return new StackMapType(Const.ITEM_Null, -1, pool.getConstantPool());
+    }
+
     return switch (t.getType()) {
       case Const.T_BOOLEAN, Const.T_CHAR, Const.T_BYTE, Const.T_SHORT, Const.T_INT ->
           new StackMapType(Const.ITEM_Integer, -1, pool.getConstantPool());
