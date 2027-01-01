@@ -499,14 +499,18 @@ public abstract class StackMapUtils {
   }
 
   /**
-   * One of the uninitialized NEW instructions has moved. Update its offset in StackMap entries.
-   * Note that more than one entry could refer to the same instruction. This is a helper routine
-   * used by updateUninitializedNewOffsets.
+   * Some of the uninitialized NEW instructions have moved. Update their offsets in StackMap
+   * entries. Note that more than one entry could refer to the same instruction. This is a helper
+   * routine used by updateUninitializedNewOffsets.
    *
-   * @param oldOffset original location of NEW instruction
-   * @param newOffset new location of NEW instruction
+   * <p>This method updates each StackMap entry only once. Updating the entries for one NEW
+   * instruction at a time would be incorrect, because the new offset of one NEW instruction can be
+   * the old offset of another one.
+   *
+   * @param newOffsets a map from the old offset of each NEW instruction that has moved to its new
+   *     offset
    */
-  private void updateNewObjectStackMapEntries(int oldOffset, int newOffset) {
+  private void updateNewObjectStackMapEntries(Map<Integer, Integer> newOffsets) {
 
     for (StackMapEntry smte : stackMapTable) {
       int frameType = smte.getFrameType();
@@ -519,18 +523,16 @@ public abstract class StackMapUtils {
         if (smte.getNumberOfLocals() > 0) {
           for (StackMapType smt : smte.getTypesOfLocals()) {
             if (smt.getType() == Const.ITEM_NewObject) {
-              if (oldOffset == smt.getIndex()) {
-                smt.setIndex(newOffset);
-              }
+              int oldOffset = smt.getIndex();
+              smt.setIndex(newOffsets.getOrDefault(oldOffset, oldOffset));
             }
           }
         }
         if (smte.getNumberOfStackItems() > 0) {
           for (StackMapType smt : smte.getTypesOfStackItems()) {
             if (smt.getType() == Const.ITEM_NewObject) {
-              if (oldOffset == smt.getIndex()) {
-                smt.setIndex(newOffset);
-              }
+              int oldOffset = smt.getIndex();
+              smt.setIndex(newOffsets.getOrDefault(oldOffset, oldOffset));
             }
           }
         }
@@ -548,14 +550,19 @@ public abstract class StackMapUtils {
 
     il.setPositions();
 
+    // Maps from the old offset to the new offset of each NEW instruction that has moved.
+    Map<Integer, Integer> newOffsets = new HashMap<>();
     for (Map.Entry<InstructionHandle, Integer> e : uninitializedNewMap.entrySet()) {
       InstructionHandle ih = e.getKey();
       int oldOffset = e.getValue();
       int newOffset = ih.getPosition();
       if (oldOffset != newOffset) {
-        updateNewObjectStackMapEntries(oldOffset, newOffset);
+        newOffsets.put(oldOffset, newOffset);
         e.setValue(newOffset);
       }
+    }
+    if (!newOffsets.isEmpty()) {
+      updateNewObjectStackMapEntries(newOffsets);
     }
   }
 
