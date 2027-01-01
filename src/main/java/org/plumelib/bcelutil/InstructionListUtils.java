@@ -498,17 +498,28 @@ public abstract class InstructionListUtils extends StackMapUtils {
       // Move other targets to the new instructions.
       if (ih.hasTargeters()) {
         for (InstructionTargeter it : ih.getTargeters()) {
-          if (it instanceof LineNumberGen || it instanceof LocalVariableGen) {
+          if (it instanceof LineNumberGen) {
             it.updateTarget(ih, newEnd);
+          } else if (it instanceof LocalVariableGen lvg) {
+            // A live range includes its start.  It excludes its end, unless the local is live to
+            // the end of the method.
+            if (lvg.getEnd() == ih) {
+              lvg.setEnd(lvg.getLiveToEnd() ? newEnd : newStart);
+            }
+            if (lvg.getStart() == ih) {
+              lvg.setStart(newStart);
+            }
           } else if (it instanceof CodeExceptionGen exc) {
+            // These conditions are not mutually exclusive.  For example, `ih` is both the start and
+            // the end of a `try` block that contains only one instruction.  The end is inclusive.
             if (exc.getStartPC() == ih) {
-              exc.updateTarget(ih, newStart);
-            } else if (exc.getEndPC() == ih) {
-              exc.updateTarget(ih, newEnd);
-            } else if (exc.getHandlerPC() == ih) {
+              exc.setStartPC(newStart);
+            }
+            if (exc.getEndPC() == ih) {
+              exc.setEndPC(newEnd);
+            }
+            if (exc.getHandlerPC() == ih) {
               exc.setHandlerPC(newStart);
-            } else {
-              System.out.printf("Malformed CodeException: %s%n", exc);
             }
           } else {
             System.out.printf("unexpected target %s%n", it);
@@ -640,10 +651,9 @@ public abstract class InstructionListUtils extends StackMapUtils {
           // localMapIndex now contains the number of live locals.
           // numberActiveLocals has been calculated from the existing StackMap.
           // If these two are equal, we should be ok.
+          // If not, we need FULL stack maps.  The difference is negative if the scope of a local
+          // ended after the last stack map entry prior to the inserted code.
           int numberExtraLocals = localMapIndex - numberActiveLocals;
-          // Let's do a sanity check.
-          assert numberExtraLocals >= 0
-              : "invalid extra locals count: " + numberActiveLocals + ", " + localMapIndex;
 
           // Copy any existing stack maps prior to inserted code.
           System.arraycopy(stackMapTable, 0, newStackMapTable, 0, newIndex);

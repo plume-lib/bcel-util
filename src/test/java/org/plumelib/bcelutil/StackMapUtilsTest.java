@@ -13,9 +13,9 @@ import java.util.Arrays;
 import org.apache.bcel.Const;
 import org.apache.bcel.Repository;
 import org.apache.bcel.classfile.Attribute;
-import org.apache.bcel.classfile.JavaClass;
 import org.apache.bcel.classfile.LocalVariable;
 import org.apache.bcel.classfile.Method;
+import org.apache.bcel.classfile.StackMapEntry;
 import org.apache.bcel.classfile.StackMapType;
 import org.apache.bcel.generic.ASTORE;
 import org.apache.bcel.generic.ArrayType;
@@ -23,8 +23,11 @@ import org.apache.bcel.generic.ClassGen;
 import org.apache.bcel.generic.ConstantPoolGen;
 import org.apache.bcel.generic.InstructionConst;
 import org.apache.bcel.generic.InstructionFactory;
+import org.apache.bcel.generic.InstructionHandle;
 import org.apache.bcel.generic.InstructionList;
+import org.apache.bcel.generic.LoadInstruction;
 import org.apache.bcel.generic.MethodGen;
+import org.apache.bcel.generic.NEW;
 import org.apache.bcel.generic.ObjectType;
 import org.apache.bcel.generic.Type;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -246,29 +249,87 @@ final class StackMapUtilsTest {
     }
   }
 
+  /** Defines classes from bytes. */
+  private static final class BytesClassLoader extends ClassLoader {
+    /** Creates a BytesClassLoader. */
+    BytesClassLoader() {}
+
+    /**
+     * Defines a class.
+     *
+     * @param bytes the contents of a class file
+     * @return the class that {@code bytes} represents
+     */
+    Class<?> define(byte[] bytes) {
+      return defineClass(null, bytes, 0, bytes.length);
+    }
+  }
+
   /**
-   * Calls {@code fixLocalVariableTable} on {@code mg}, then asserts that the local variable table
-   * of the resulting method has an entry that the call created and whose type is {@code type}.
+   * Calls {@code fixLocalVariableTable} on {@code method}. Asserts that, for each of {@code slots},
+   * the call created a local variable table entry whose type is {@code type} and whose live range
+   * includes every instruction that loads the slot.
    *
-   * @param mg a method that lacks a local variable table entry for some local variable
-   * @param type the expected type of the new entry
-   * @throws IOException if the stack map table cannot be created
+   * @param cg a class; this method replaces {@code method} in it
+   * @param method a method of {@code cg} that lacks a local variable table entry for each of {@code
+   *     slots}
+   * @param type the expected type of each new entry
+   * @param slots the local variable slots that hold an uninitialized object
+   * @return the modified class, loaded into the JVM
+   * @throws IOException if BCEL cannot create the stack map table
    */
-  private void checkNewLocal(MethodGen mg, Type type) throws IOException {
-    subject.pool = mg.getConstantPool();
-    subject.setCurrentStackMapTable(mg, Const.MAJOR_1_8);
+  private Class<?> checkNewLocals(ClassGen cg, Method method, Type type, int... slots)
+      throws IOException {
+    MethodGen mg = new MethodGen(method, cg.getClassName(), cg.getConstantPool());
+    subject.pool = cg.getConstantPool();
+    subject.setCurrentStackMapTable(mg, cg.getMajor());
     subject.fixLocalVariableTable(mg);
     subject.createNewStackMapAttribute(mg);
     mg.setMaxStack();
+    Method newMethod = mg.getMethod();
     LocalVariable[] locals =
-        Fixtures.nonNull(mg.getMethod().getLocalVariableTable(), "local variable table")
+        Fixtures.nonNull(newMethod.getLocalVariableTable(), "local variable table")
             .getLocalVariableTable();
-    assertTrue(
-        Arrays.stream(locals)
-            .anyMatch(lv ->
-                lv.getName().startsWith("DaIkOnTeMp")
-                    && lv.getSignature().equals(type.getSignature())),
-        () -> "no new local of type " + type + " in " + Arrays.toString(locals));
+    for (int slot : slots) {
+      LocalVariable[] newLocals =
+          Arrays.stream(locals)
+              .filter(lv -> lv.getIndex() == slot && lv.getName().startsWith("DaIkOnTeMp"))
+              .toArray(LocalVariable[]::new);
+      assertEquals(1, newLocals.length, () -> "slot " + slot + " in " + Arrays.toString(locals));
+      LocalVariable newLocal = newLocals[0];
+      assertEquals(type.getSignature(), newLocal.getSignature());
+      int start = newLocal.getStartPC();
+      int end = start + newLocal.getLength();
+      int numLoads = 0;
+      for (InstructionHandle ih : mg.getInstructionList()) {
+        if (ih.getInstruction() instanceof LoadInstruction load && load.getIndex() == slot) {
+          numLoads++;
+          int position = ih.getPosition();
+          assertTrue(
+              start <= position && position < end,
+              () -> newLocal + " does not include the load at " + position);
+        }
+      }
+      assertTrue(numLoads > 0, () -> "no instruction loads slot " + slot);
+    }
+    cg.replaceMethod(method, newMethod);
+    return new BytesClassLoader().define(cg.getJavaClass().getBytes());
+  }
+
+  /**
+   * Returns the method of {@code cg} that has the given name and whose first parameter is a String.
+   *
+   * @param cg a class
+   * @param name the name of a method in {@code cg}, such as "create"
+   * @return the method named {@code name} whose first parameter is a String
+   */
+  private static Method methodWithStringParameter(ClassGen cg, String name) {
+    for (Method m : cg.getMethods()) {
+      if (m.getName().equals(name) && m.getSignature().startsWith("(Ljava/lang/String;")) {
+        return m;
+      }
+    }
+    throw new AssertionError("no method named " + name);
   }
 
   /**
@@ -280,36 +341,85 @@ final class StackMapUtilsTest {
    * @throws ClassNotFoundException if BCEL cannot read the class
    */
   static MethodGen uninitializedLocalsMethod(String name) throws ClassNotFoundException {
-    JavaClass javaClass = Repository.lookupClass(UninitializedLocals.class);
-    ClassGen cg = new ClassGen(javaClass);
-    for (Method m : javaClass.getMethods()) {
-      if (m.getName().equals(name) && m.getSignature().startsWith("(Ljava/lang/String;")) {
-        return new MethodGen(m, cg.getClassName(), cg.getConstantPool());
-      }
-    }
-    throw new AssertionError("no method named " + name);
+    ClassGen cg = new ClassGen(Repository.lookupClass(UninitializedLocals.class));
+    return new MethodGen(
+        methodWithStringParameter(cg, name), cg.getClassName(), cg.getConstantPool());
+  }
+
+  /**
+   * Calls a static method. Throws an AssertionError if the static method returns null.
+   *
+   * @param method a static method
+   * @param args the arguments to {@code method}
+   * @return the result of {@code method}, which is non-null
+   * @throws ReflectiveOperationException if {@code method} is inaccessible or throws an exception
+   */
+  @SuppressWarnings("nullness:argument") // the receiver of a static method is null
+  private static Object invokeStatic(java.lang.reflect.Method method, Object... args)
+      throws ReflectiveOperationException {
+    return Fixtures.nonNull(method.invoke(null, args), "result of " + method);
   }
 
   @Test
   void stackMapEntryHasLocalWithUninitializedObject() throws Exception {
-    checkNewLocal(uninitializedLocalsMethod("create"), new ObjectType("java.lang.StringBuilder"));
+    ClassGen cg = new ClassGen(Repository.lookupClass(UninitializedLocals.class));
+    Class<?> c =
+        checkNewLocals(
+            cg,
+            methodWithStringParameter(cg, "create"),
+            new ObjectType("java.lang.StringBuilder"),
+            2,
+            3);
+    var create = c.getMethod("create", String.class, boolean.class);
+    assertEquals(5, ((StringBuilder) invokeStatic(create, "5", false)).capacity());
+    assertEquals(2, ((StringBuilder) invokeStatic(create, "x", false)).capacity());
+    assertEquals(1, ((StringBuilder) invokeStatic(create, "5", true)).capacity());
   }
 
   @Test
   void stackMapEntryHasLocalWithUninitializedObjectWithinTry() throws Exception {
-    checkNewLocal(
-        uninitializedLocalsMethod("createWithinTry"), new ObjectType("java.lang.StringBuilder"));
+    ClassGen cg = new ClassGen(Repository.lookupClass(UninitializedLocals.class));
+    // Slot 2 also holds an uninitialized object, but `fixLocalVariableTable` creates no entry for
+    // it, because the exception parameter of the outer `try` statement has an entry for slot 2.
+    Class<?> c =
+        checkNewLocals(
+            cg,
+            methodWithStringParameter(cg, "createWithinTry"),
+            new ObjectType("java.lang.StringBuilder"),
+            3);
+    var create = c.getMethod("createWithinTry", String.class, boolean.class);
+    assertEquals(5, ((StringBuilder) invokeStatic(create, "5", false)).capacity());
+    assertEquals(2, ((StringBuilder) invokeStatic(create, "x", false)).capacity());
+    assertEquals(1, ((StringBuilder) invokeStatic(create, "5", true)).capacity());
+    @SuppressWarnings("nullness:argument") // the method is static, so it has no receiver
+    Object negativeCapacity = create.invoke(null, "-1", false);
+    assertNull(negativeCapacity);
   }
 
   @Test
+  @SuppressWarnings("signedness:argument") // an UninitializedLocals is not a number
   void stackMapEntryHasLocalWithUninitializedThis() throws Exception {
-    checkNewLocal(uninitializedLocalsMethod("<init>"), Type.getType(UninitializedLocals.class));
+    ClassGen cg = new ClassGen(Repository.lookupClass(UninitializedLocals.class));
+    Class<?> c =
+        checkNewLocals(
+            cg,
+            methodWithStringParameter(cg, "<init>"),
+            Type.getType(UninitializedLocals.class),
+            3);
+    var constructor = c.getConstructor(String.class, boolean.class);
+    var value = c.getField("value");
+    assertEquals(5, value.getInt(constructor.newInstance("5", false)));
+    assertEquals(-1, value.getInt(constructor.newInstance("x", false)));
+    assertEquals(1, value.getInt(constructor.newInstance("5", true)));
   }
 
   @Test
-  void localWithUninitializedObjectIsInNoStackMapEntry() throws IOException {
-    ConstantPoolGen cpg = new ConstantPoolGen();
-    InstructionFactory ifact = new InstructionFactory(cpg);
+  void localWithUninitializedObjectIsInNoStackMapEntry() throws Exception {
+    ClassGen cg =
+        new ClassGen(
+            "Generated", "java.lang.Object", "Generated.java", Const.ACC_PUBLIC, new String[0]);
+    cg.setMajor(Const.MAJOR_1_8);
+    InstructionFactory ifact = new InstructionFactory(cg);
     InstructionList il = new InstructionList();
     il.append(ifact.createNew(Type.OBJECT));
     il.append(InstructionConst.DUP);
@@ -328,9 +438,12 @@ final class StackMapUtilsTest {
             "create",
             "Generated",
             il,
-            cpg);
+            cg.getConstantPool());
     mg.setMaxStack();
-    checkNewLocal(mg, Type.OBJECT);
+    Method method = mg.getMethod();
+    cg.addMethod(method);
+    Class<?> c = checkNewLocals(cg, method, Type.OBJECT, 0);
+    assertEquals(Object.class, invokeStatic(c.getMethod("create")).getClass());
   }
 
   // getSize
@@ -387,6 +500,54 @@ final class StackMapUtilsTest {
     subject.removeLocalVariableTypeTable(mg);
     for (Attribute a : mg.getCodeAttributes()) {
       assertFalse(subject.isLocalVariableTypeTable(a));
+    }
+  }
+
+  // Uninitialized objects
+
+  /**
+   * Tests that {@code updateUninitializedNewOffsets} works even if the new offset of one NEW
+   * instruction is the old offset of another one.
+   */
+  @Test
+  void updateUninitializedNewOffsetsHandlesOverlappingOffsets() {
+    ConstantPoolGen cpg = useMethod("sum").getConstantPool();
+    int classIndex = cpg.addClass("java.lang.Object");
+    // Many instructions, so that no iteration order of a hash table is likely to hide a problem.
+    int numNews = 10;
+    InstructionHandle[] news = new InstructionHandle[numNews];
+    StackMapType[] stack = new StackMapType[2 * numNews];
+    InstructionList il = new InstructionList();
+    for (int i = 0; i < numNews; i++) {
+      news[i] = il.append(new NEW(classIndex));
+      il.append(InstructionConst.DUP);
+    }
+    il.append(InstructionConst.NOP);
+    il.setPositions();
+    int pairLength = news[1].getPosition();
+    for (int i = 0; i < stack.length; i++) {
+      stack[i] =
+          new StackMapType(Const.ITEM_NewObject, news[i / 2].getPosition(), cpg.getConstantPool());
+    }
+    StackMapEntry frame =
+        new StackMapEntry(
+            Const.FULL_FRAME,
+            il.getEnd().getPosition(),
+            new StackMapType[0],
+            stack,
+            cpg.getConstantPool());
+    subject.stackMapTable = new StackMapEntry[] {frame};
+    subject.buildUninitializedNewMap(il);
+
+    // Move each NEW instruction to the old offset of the next one.
+    for (int i = 0; i < pairLength; i++) {
+      il.insert(InstructionConst.NOP);
+    }
+    subject.updateUninitializedNewOffsets(il);
+
+    StackMapType[] updated = frame.getTypesOfStackItems();
+    for (int i = 0; i < updated.length; i++) {
+      assertEquals(news[i / 2].getPosition(), updated[i].getIndex(), "for stack item " + i);
     }
   }
 }
