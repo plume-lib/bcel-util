@@ -13,6 +13,11 @@
   no longer records execution chains, which took time and space quadratic in
   the length of the method.  As a result, a `StackVer` rejection message for
   such a method does not show the execution flow that led to the error.
+- `InstructionListUtils.replaceInstructions` creates correct stack map entries
+  if the replaced instruction is at the start or end of the live range of a
+  local variable.
+- `InstructionListUtils.replaceInstructions` keeps all the new code within a
+  `try` block if the replaced instruction is the only one in the `try` block.
 
 ## 2.0.0 (2026-08-05)
 

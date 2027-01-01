@@ -15,16 +15,19 @@ import org.apache.bcel.Repository;
 import org.apache.bcel.classfile.Attribute;
 import org.apache.bcel.classfile.LocalVariable;
 import org.apache.bcel.classfile.Method;
+import org.apache.bcel.classfile.StackMapEntry;
 import org.apache.bcel.classfile.StackMapType;
 import org.apache.bcel.generic.ASTORE;
 import org.apache.bcel.generic.ArrayType;
 import org.apache.bcel.generic.ClassGen;
+import org.apache.bcel.generic.ConstantPoolGen;
 import org.apache.bcel.generic.InstructionConst;
 import org.apache.bcel.generic.InstructionFactory;
 import org.apache.bcel.generic.InstructionHandle;
 import org.apache.bcel.generic.InstructionList;
 import org.apache.bcel.generic.LoadInstruction;
 import org.apache.bcel.generic.MethodGen;
+import org.apache.bcel.generic.NEW;
 import org.apache.bcel.generic.ObjectType;
 import org.apache.bcel.generic.Type;
 import org.junit.jupiter.api.Test;
@@ -435,6 +438,54 @@ final class StackMapUtilsTest {
     subject.removeLocalVariableTypeTable(mg);
     for (Attribute a : mg.getCodeAttributes()) {
       assertFalse(subject.isLocalVariableTypeTable(a));
+    }
+  }
+
+  // Uninitialized objects
+
+  /**
+   * Tests that {@code updateUninitializedNewOffsets} works even if the new offset of one NEW
+   * instruction is the old offset of another one.
+   */
+  @Test
+  void updateUninitializedNewOffsetsHandlesOverlappingOffsets() {
+    ConstantPoolGen cpg = useMethod("sum").getConstantPool();
+    int classIndex = cpg.addClass("java.lang.Object");
+    // Many instructions, so that no iteration order of a hash table is likely to hide a problem.
+    int numNews = 10;
+    InstructionHandle[] news = new InstructionHandle[numNews];
+    StackMapType[] stack = new StackMapType[2 * numNews];
+    InstructionList il = new InstructionList();
+    for (int i = 0; i < numNews; i++) {
+      news[i] = il.append(new NEW(classIndex));
+      il.append(InstructionConst.DUP);
+    }
+    il.append(InstructionConst.NOP);
+    il.setPositions();
+    int pairLength = news[1].getPosition();
+    for (int i = 0; i < stack.length; i++) {
+      stack[i] =
+          new StackMapType(Const.ITEM_NewObject, news[i / 2].getPosition(), cpg.getConstantPool());
+    }
+    StackMapEntry frame =
+        new StackMapEntry(
+            Const.FULL_FRAME,
+            il.getEnd().getPosition(),
+            new StackMapType[0],
+            stack,
+            cpg.getConstantPool());
+    subject.stackMapTable = new StackMapEntry[] {frame};
+    subject.buildUninitializedNewMap(il);
+
+    // Move each NEW instruction to the old offset of the next one.
+    for (int i = 0; i < pairLength; i++) {
+      il.insert(InstructionConst.NOP);
+    }
+    subject.updateUninitializedNewOffsets(il);
+
+    StackMapType[] updated = frame.getTypesOfStackItems();
+    for (int i = 0; i < updated.length; i++) {
+      assertEquals(news[i / 2].getPosition(), updated[i].getIndex(), "for stack item " + i);
     }
   }
 }
