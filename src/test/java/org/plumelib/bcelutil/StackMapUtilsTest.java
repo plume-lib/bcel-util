@@ -5,17 +5,27 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.plumelib.bcelutil.Fixtures.methodGen;
 
+import java.io.IOException;
+import java.util.Arrays;
 import org.apache.bcel.Const;
+import org.apache.bcel.Repository;
 import org.apache.bcel.classfile.Attribute;
+import org.apache.bcel.classfile.LocalVariable;
+import org.apache.bcel.classfile.Method;
 import org.apache.bcel.classfile.StackMapEntry;
 import org.apache.bcel.classfile.StackMapType;
+import org.apache.bcel.generic.ASTORE;
 import org.apache.bcel.generic.ArrayType;
+import org.apache.bcel.generic.ClassGen;
 import org.apache.bcel.generic.ConstantPoolGen;
 import org.apache.bcel.generic.InstructionConst;
+import org.apache.bcel.generic.InstructionFactory;
 import org.apache.bcel.generic.InstructionHandle;
 import org.apache.bcel.generic.InstructionList;
+import org.apache.bcel.generic.LoadInstruction;
 import org.apache.bcel.generic.MethodGen;
 import org.apache.bcel.generic.NEW;
 import org.apache.bcel.generic.ObjectType;
@@ -146,6 +156,232 @@ final class StackMapUtilsTest {
     // "ITEM_Bogus" is 'top' (undefined) in the JVM's verification nomenclature.
     StackMapType bogus = new StackMapType(Const.ITEM_Bogus, -1, subject.pool.getConstantPool());
     assertNull(subject.generateTypeFromStackMapType(bogus));
+  }
+
+  // fixLocalVariableTable
+
+  /**
+   * A class for which javac stores uninitialized objects in local variables. It does so if an
+   * argument to a constructor is a {@code switch} expression that contains a {@code try} statement.
+   */
+  public static class UninitializedLocals {
+    /** The value of this object. */
+    public final int value;
+
+    /**
+     * Creates an UninitializedLocals.
+     *
+     * @param value an integer to store in the new object
+     */
+    public UninitializedLocals(int value) {
+      this.value = value;
+    }
+
+    /**
+     * Creates an UninitializedLocals. The compiled code stores {@code this} in a local variable
+     * before calling {@code this(int)}.
+     *
+     * @param s a string that might represent an integer
+     * @param useFallback true if the constructor uses the value 1 rather than parsing {@code s}
+     */
+    public UninitializedLocals(String s, boolean useFallback) {
+      this(
+          switch (useFallback ? 1 : 0) {
+            case 0 -> {
+              try {
+                yield Integer.parseInt(s);
+              } catch (NumberFormatException e) {
+                yield -1;
+              }
+            }
+            default -> 1;
+          });
+    }
+
+    /**
+     * Returns a new StringBuilder. The compiled code stores the uninitialized StringBuilder in a
+     * local variable.
+     *
+     * @param s a string that might represent an integer
+     * @param useFallback true if this method uses the capacity 1 rather than parsing {@code s}
+     * @return a new StringBuilder
+     */
+    public static StringBuilder create(String s, boolean useFallback) {
+      return new StringBuilder(
+          switch (useFallback ? 1 : 0) {
+            case 0 -> {
+              try {
+                yield Integer.parseInt(s);
+              } catch (NumberFormatException e) {
+                yield 2;
+              }
+            }
+            default -> 1;
+          });
+    }
+  }
+
+  /** Defines classes from bytes. */
+  private static final class BytesClassLoader extends ClassLoader {
+    /** Creates a BytesClassLoader. */
+    BytesClassLoader() {}
+
+    /**
+     * Defines a class.
+     *
+     * @param bytes the contents of a class file
+     * @return the class that {@code bytes} represents
+     */
+    Class<?> define(byte[] bytes) {
+      return defineClass(null, bytes, 0, bytes.length);
+    }
+  }
+
+  /**
+   * Calls {@code fixLocalVariableTable} on {@code method}. Asserts that, for each of {@code slots},
+   * the call created a local variable table entry whose type is {@code type} and whose live range
+   * includes every instruction that loads the slot.
+   *
+   * @param cg a class; this method replaces {@code method} in it
+   * @param method a method of {@code cg} that lacks a local variable table entry for each of {@code
+   *     slots}
+   * @param type the expected type of each new entry
+   * @param slots the local variable slots that hold an uninitialized object
+   * @return the modified class, loaded into the JVM
+   * @throws IOException if BCEL cannot create the stack map table
+   */
+  private Class<?> checkNewLocals(ClassGen cg, Method method, Type type, int... slots)
+      throws IOException {
+    MethodGen mg = new MethodGen(method, cg.getClassName(), cg.getConstantPool());
+    subject.pool = cg.getConstantPool();
+    subject.setCurrentStackMapTable(mg, cg.getMajor());
+    subject.fixLocalVariableTable(mg);
+    subject.createNewStackMapAttribute(mg);
+    mg.setMaxStack();
+    Method newMethod = mg.getMethod();
+    LocalVariable[] locals =
+        Fixtures.nonNull(newMethod.getLocalVariableTable(), "local variable table")
+            .getLocalVariableTable();
+    for (int slot : slots) {
+      LocalVariable[] newLocals =
+          Arrays.stream(locals)
+              .filter(lv -> lv.getIndex() == slot && lv.getName().startsWith("DaIkOnTeMp"))
+              .toArray(LocalVariable[]::new);
+      assertEquals(1, newLocals.length, () -> "slot " + slot + " in " + Arrays.toString(locals));
+      LocalVariable newLocal = newLocals[0];
+      assertEquals(type.getSignature(), newLocal.getSignature());
+      int start = newLocal.getStartPC();
+      int end = start + newLocal.getLength();
+      int numLoads = 0;
+      for (InstructionHandle ih : mg.getInstructionList()) {
+        if (ih.getInstruction() instanceof LoadInstruction load && load.getIndex() == slot) {
+          numLoads++;
+          int position = ih.getPosition();
+          assertTrue(
+              start <= position && position < end,
+              () -> newLocal + " does not include the load at " + position);
+        }
+      }
+      assertTrue(numLoads > 0, () -> "no instruction loads slot " + slot);
+    }
+    cg.replaceMethod(method, newMethod);
+    return new BytesClassLoader().define(cg.getJavaClass().getBytes());
+  }
+
+  /**
+   * Returns the method of {@code cg} that has the given name and whose first parameter is a String.
+   *
+   * @param cg a class
+   * @param name the name of a method in {@code cg}, such as "create"
+   * @return the method named {@code name} whose first parameter is a String
+   */
+  private static Method methodWithStringParameter(ClassGen cg, String name) {
+    for (Method m : cg.getMethods()) {
+      if (m.getName().equals(name) && m.getSignature().startsWith("(Ljava/lang/String;")) {
+        return m;
+      }
+    }
+    throw new AssertionError("no method named " + name);
+  }
+
+  /**
+   * Calls a static method. Throws an AssertionError if the static method returns null.
+   *
+   * @param method a static method
+   * @param args the arguments to {@code method}
+   * @return the result of {@code method}, which is non-null
+   * @throws ReflectiveOperationException if {@code method} is inaccessible or throws an exception
+   */
+  @SuppressWarnings("nullness:argument") // the receiver of a static method is null
+  private static Object invokeStatic(java.lang.reflect.Method method, Object... args)
+      throws ReflectiveOperationException {
+    return Fixtures.nonNull(method.invoke(null, args), "result of " + method);
+  }
+
+  @Test
+  void stackMapEntryHasLocalWithUninitializedObject() throws Exception {
+    ClassGen cg = new ClassGen(Repository.lookupClass(UninitializedLocals.class));
+    Class<?> c =
+        checkNewLocals(
+            cg,
+            methodWithStringParameter(cg, "create"),
+            new ObjectType("java.lang.StringBuilder"),
+            2,
+            3);
+    var create = c.getMethod("create", String.class, boolean.class);
+    assertEquals(5, ((StringBuilder) invokeStatic(create, "5", false)).capacity());
+    assertEquals(2, ((StringBuilder) invokeStatic(create, "x", false)).capacity());
+    assertEquals(1, ((StringBuilder) invokeStatic(create, "5", true)).capacity());
+  }
+
+  @Test
+  @SuppressWarnings("signedness:argument") // an UninitializedLocals is not a number
+  void stackMapEntryHasLocalWithUninitializedThis() throws Exception {
+    ClassGen cg = new ClassGen(Repository.lookupClass(UninitializedLocals.class));
+    Class<?> c =
+        checkNewLocals(
+            cg,
+            methodWithStringParameter(cg, "<init>"),
+            Type.getType(UninitializedLocals.class),
+            3);
+    var constructor = c.getConstructor(String.class, boolean.class);
+    var value = c.getField("value");
+    assertEquals(5, value.getInt(constructor.newInstance("5", false)));
+    assertEquals(-1, value.getInt(constructor.newInstance("x", false)));
+    assertEquals(1, value.getInt(constructor.newInstance("5", true)));
+  }
+
+  @Test
+  void localWithUninitializedObjectIsInNoStackMapEntry() throws Exception {
+    ClassGen cg =
+        new ClassGen(
+            "Generated", "java.lang.Object", "Generated.java", Const.ACC_PUBLIC, new String[0]);
+    cg.setMajor(Const.MAJOR_1_8);
+    InstructionFactory ifact = new InstructionFactory(cg);
+    InstructionList il = new InstructionList();
+    il.append(ifact.createNew(Type.OBJECT));
+    il.append(InstructionConst.DUP);
+    il.append(new ASTORE(0));
+    il.append(
+        ifact.createInvoke(
+            "java.lang.Object", "<init>", Type.VOID, Type.NO_ARGS, Const.INVOKESPECIAL));
+    il.append(InstructionConst.ALOAD_0);
+    il.append(InstructionConst.ARETURN);
+    MethodGen mg =
+        new MethodGen(
+            Const.ACC_PUBLIC | Const.ACC_STATIC,
+            Type.OBJECT,
+            Type.NO_ARGS,
+            new String[0],
+            "create",
+            "Generated",
+            il,
+            cg.getConstantPool());
+    mg.setMaxStack();
+    Method method = mg.getMethod();
+    cg.addMethod(method);
+    Class<?> c = checkNewLocals(cg, method, Type.OBJECT, 0);
+    assertEquals(Object.class, invokeStatic(c.getMethod("create")).getClass());
   }
 
   // getSize
