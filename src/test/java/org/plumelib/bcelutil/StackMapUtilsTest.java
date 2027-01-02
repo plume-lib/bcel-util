@@ -509,8 +509,10 @@ final class StackMapUtilsTest {
       fullFrame(initialized.getPosition(), integer, intAndInt, none, cp),
       fullFrame(integer.getPosition(), end, none, new StackMapType[] {intType}, cp)
     };
-    StackMap stackMap = new StackMap(attributeNameIndex, 0, null, cp);
-    stackMap.setStackMap(undefineAtEnd ? frames : Arrays.copyOf(frames, 3));
+    StackMap stackMap = new StackMap(attributeNameIndex, 0, new StackMapEntry[0], cp);
+    // `setStackMap` also sets the attribute's length.
+    stackMap.setStackMap(
+        Arrays.stream(frames).limit(undefineAtEnd ? 4 : 3).toArray(StackMapEntry[]::new));
 
     MethodGen mg =
         new MethodGen(
