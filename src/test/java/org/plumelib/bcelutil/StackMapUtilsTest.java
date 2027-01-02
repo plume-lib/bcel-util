@@ -538,13 +538,12 @@ final class StackMapUtilsTest {
     String[] slot0 =
         Arrays.stream(locals)
             .filter(lv -> lv.getIndex() == 0)
-            .map(
-                lv ->
-                    lv.getSignature()
-                        + " "
-                        + lv.getStartPC()
-                        + "-"
-                        + (lv.getStartPC() + lv.getLength()))
+            .map(lv ->
+                lv.getSignature()
+                    + " "
+                    + lv.getStartPC()
+                    + "-"
+                    + (lv.getStartPC() + lv.getLength()))
             .toArray(String[]::new);
     assertArrayEquals(
         new String[] {

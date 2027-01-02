@@ -822,9 +822,9 @@ public abstract class StackMapUtils {
   }
 
   /**
-   * Returns true if a local variable slot might hold the same variable at two stack map entries that
-   * give it the given types. Any two reference types might belong to the same variable, because the
-   * type in a stack map entry can become more general where control flow paths join.
+   * Returns true if a local variable slot might hold the same variable at two stack map entries
+   * that give it the given types. Any two reference types might belong to the same variable,
+   * because the type in a stack map entry can become more general where control flow paths join.
    *
    * @param type1 the type of the slot in one stack map entry
    * @param type2 the type of the slot in another stack map entry
