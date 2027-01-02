@@ -1,18 +1,23 @@
 package org.plumelib.bcelutil;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.plumelib.bcelutil.Fixtures.methodGen;
 
 import org.apache.bcel.Const;
 import org.apache.bcel.classfile.Method;
 import org.apache.bcel.generic.ClassGen;
+import org.apache.bcel.generic.CodeExceptionGen;
 import org.apache.bcel.generic.InstructionConst;
 import org.apache.bcel.generic.InstructionList;
 import org.apache.bcel.generic.MethodGen;
+import org.apache.bcel.generic.ObjectType;
 import org.apache.bcel.generic.Type;
 import org.apache.bcel.verifier.VerificationResult;
+import org.apache.bcel.verifier.structurals.LocalVariables;
 import org.apache.bcel.verifier.structurals.OperandStack;
+import org.apache.bcel.verifier.structurals.UninitializedObjectType;
 import org.junit.jupiter.api.Test;
 
 /** Tests for {@link StackVer}. */
@@ -100,6 +105,22 @@ final class StackVerTest {
     // parseOrDefault is static and takes (String, int), so those are locals 0 and 1 on entry.
     String printed = sv.get_stackTypes().toString();
     assertTrue(printed.contains("locals: {java.lang.String, int"), printed);
+  }
+
+  @Test
+  void aHandlerIsReachableWithAndWithoutAnUninitializedLocal() throws ClassNotFoundException {
+    MethodGen mg = StackMapUtilsTest.uninitializedLocalsMethod("createWithinTry");
+    StackVer sv = new StackVer();
+    VerificationResult vr = sv.do_stack_ver(mg);
+    assertEquals(VerificationResult.VERIFIED_OK, vr.getStatus(), vr::getMessage);
+
+    // The handler of the inner `try` statement loads the uninitialized object from its local
+    // variable, so StackVer must not discard the type of that variable at every handler.
+    CodeExceptionGen innerHandler = mg.getExceptionHandlers()[0];
+    assertEquals(new ObjectType("java.lang.NumberFormatException"), innerHandler.getCatchType());
+    LocalVariables atInnerHandler =
+        sv.get_stackTypes().localVariableses[innerHandler.getHandlerPC().getPosition()];
+    assertInstanceOf(UninitializedObjectType.class, atInnerHandler.get(2));
   }
 
   @Test

@@ -26,6 +26,7 @@ import org.apache.bcel.generic.MethodGen;
 import org.apache.bcel.generic.NEW;
 import org.apache.bcel.generic.ObjectType;
 import org.apache.bcel.generic.RET;
+import org.apache.bcel.generic.ReferenceType;
 import org.apache.bcel.generic.StoreInstruction;
 import org.apache.bcel.generic.Type;
 import org.apache.bcel.verifier.VerificationResult;
@@ -821,6 +822,20 @@ public abstract class StackMapUtils {
   }
 
   /**
+   * Returns true if a local variable slot might hold the same variable at two stack map entries
+   * that give it the given types. Any two reference types might belong to the same variable,
+   * because the type in a stack map entry can become more general where control flow paths join.
+   *
+   * @param type1 the type of the slot in one stack map entry
+   * @param type2 the type of the slot in another stack map entry
+   * @return true if the two types might belong to the same variable
+   */
+  private static boolean mayBeSameVariable(Type type1, Type type2) {
+    return type1.equals(type2)
+        || (type1 instanceof ReferenceType && type2 instanceof ReferenceType);
+  }
+
+  /**
    * Returns the operand size of this type (2 for long and double, 1 otherwise).
    *
    * @param smt a StackMapType object
@@ -1378,47 +1393,48 @@ public abstract class StackMapUtils {
       // System.out.printf ("offset: %d, bco: %d, lstart: %d, ltype: %s, loh: %d%n",
       // offset, byteCodeOffset, liveStart, liveType, localsOffsetHeight);
 
-      if (liveStart == 0) {
-        // did the latest StackMap entry define the temp or local in question?
-        if (offset < localsOffsetHeight) {
-          liveStart = byteCodeOffset;
-          int runningOffset = 0;
-          for (StackMapType smt : typesOfActiveLocals) {
-            if (runningOffset == offset) {
-              liveType = localVariableType(mgen, smt);
-              break;
-            }
-            runningOffset += getSize(smt);
-          }
-          if (liveType == null) {
-            // No matching offset in stack maps or StackMapType was Bogus (Top).
-            // Just skip to next stack map.
-            liveStart = 0;
-          }
+      // The type of the temp or local in question. It is null if there is no matching offset in the
+      // latest StackMap entry or the StackMapType is Bogus (Top).
+      Type slotType = null;
+      int slotOffset = 0;
+      for (StackMapType smt : typesOfActiveLocals) {
+        if (slotOffset == offset) {
+          slotType = localVariableType(mgen, smt);
+          break;
         }
-      } else {
-        // did the latest StackMap entry undefine the temp or local in question?
-        if (offset >= localsOffsetHeight) {
-          // create a LocalVariable
-          LocalVariableGen newLvg =
-              mgen.addLocalVariable(
-                  "DaIkOnTeMp" + offset,
-                  liveType,
-                  offset,
-                  il.findHandle(liveStart),
-                  il.findHandle(byteCodeOffset));
-          debugInstrument.log(
-              "Added local  %s, %d, %d : %s, %s%n",
-              newLvg.getIndex(),
-              newLvg.getStart().getPosition(),
-              newLvg.getEnd().getPosition(),
-              newLvg.getName(),
-              newLvg.getType());
-          minSize = Math.min(minSize, liveType.getSize());
-          // reset to look for more temps or locals at same offset
-          liveStart = 0;
-          liveType = null;
-        }
+        slotOffset += getSize(smt);
+      }
+
+      // did the latest StackMap entry undefine the temp or local in question, or does it show that
+      // the slot now holds a different temp or local?
+      if (liveStart != 0
+          && (offset >= localsOffsetHeight
+              || (slotType != null && !mayBeSameVariable(liveType, slotType)))) {
+        // create a LocalVariable
+        LocalVariableGen newLvg =
+            mgen.addLocalVariable(
+                "DaIkOnTeMp" + offset,
+                liveType,
+                offset,
+                il.findHandle(liveStart),
+                il.findHandle(byteCodeOffset));
+        debugInstrument.log(
+            "Added local  %s, %d, %d : %s, %s%n",
+            newLvg.getIndex(),
+            newLvg.getStart().getPosition(),
+            newLvg.getEnd().getPosition(),
+            newLvg.getName(),
+            newLvg.getType());
+        minSize = Math.min(minSize, liveType.getSize());
+        // reset to look for more temps or locals at same offset
+        liveStart = 0;
+        liveType = null;
+      }
+
+      // did the latest StackMap entry define the temp or local in question?
+      if (liveStart == 0 && slotType != null) {
+        liveStart = byteCodeOffset;
+        liveType = slotType;
       }
       // go on to next StackMap entry
     }
