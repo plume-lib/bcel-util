@@ -19,7 +19,9 @@
   map entries show that a slot's type changes, such as from an object to an integer.
 - `InstructionListUtils.replaceInstructions` creates correct stack map entries
   if the replaced instruction is at the start or end of the live range of a
-  local variable.
+  local variable, if a `long` or `double` local variable is live, if a local
+  variable reuses the slot of one of a different type, or if `null` is on the
+  operand stack.
 - `InstructionListUtils.replaceInstructions` keeps all the new code within a
   `try` block if the replaced instruction is the only one in the `try` block.
 

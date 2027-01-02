@@ -399,9 +399,12 @@ public abstract class InstructionListUtils extends StackMapUtils {
    * within the method. There may be gaps ("Bogus" or non-live slots) so we can't just count the
    * number of live variables, we must find the max index of all the live variables.
    *
+   * <p>As in a stack map entry, a long or double is one element of the result, even though it
+   * occupies two slots.
+   *
    * @param mg MethodGen for the current method
    * @param location the code location to be evaluated
-   * @return an array of StackMapType describing the live locals at location
+   * @return the types of the live locals at location, in order of increasing index
    */
   protected final StackMapType[] calculateLiveLocalTypes(MethodGen mg, int location) {
     int maxLocalIndex = -1;
@@ -416,7 +419,33 @@ public abstract class InstructionListUtils extends StackMapUtils {
         }
       }
     }
-    return Arrays.copyOf(localMapTypes, maxLocalIndex + 1);
+    // Remove the second slot of each long or double, by shifting the later elements left.
+    int numLocals = 0;
+    for (int i = 0; i <= maxLocalIndex; i += getSize(localMapTypes[i])) {
+      localMapTypes[numLocals] = localMapTypes[i];
+      numLocals++;
+    }
+    return Arrays.copyOf(localMapTypes, numLocals);
+  }
+
+  /**
+   * Returns true if the two arrays contain the same types, in the same order.
+   *
+   * @param types1 an array of types
+   * @param types2 an array of types that use the same constant pool as those in {@code types1}
+   * @return true if the two arrays contain the same types, in the same order
+   */
+  private static boolean sameTypes(StackMapType[] types1, StackMapType[] types2) {
+    if (types1.length != types2.length) {
+      return false;
+    }
+    for (int i = 0; i < types1.length; i++) {
+      if (types1[i].getType() != types2[i].getType()
+          || types1[i].getIndex() != types2[i].getIndex()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -644,27 +673,31 @@ public abstract class InstructionListUtils extends StackMapUtils {
           // possibility that the compiler has already allocated extra local items
           // that it plans to identify in a subsequent StackMap APPEND entry.
 
-          // First, let's calculate the number and types of the live locals.
+          // First, let's calculate the types of the live locals, both here and at the last stack
+          // map entry prior to the inserted code (or at the start of the method, if there is none).
           StackMapType[] localMapTypes = calculateLiveLocalTypes(mg, curLoc);
-          int localMapIndex = localMapTypes.length;
+          StackMapType[] previousLocalMapTypes =
+              calculateLiveLocalTypes(mg, Math.max(runningOffset, 0));
 
-          // localMapIndex now contains the number of live locals.
           // numberActiveLocals has been calculated from the existing StackMap.
-          // If these two are equal, we should be ok.
-          // If not, we need FULL stack maps.  The difference is negative if the scope of a local
-          // ended after the last stack map entry prior to the inserted code.
-          int numberExtraLocals = localMapIndex - numberActiveLocals;
+          // If the live locals have not changed since the last stack map entry, we should be ok.
+          // If they have changed, we need FULL stack maps.  The number of locals can be smaller
+          // than numberActiveLocals, if the scope of a local ended after that entry.  The number
+          // can be unchanged even though the types differ, if a new local reuses the slot of an old
+          // one.
+          boolean needFullMaps =
+              localMapTypes.length != numberActiveLocals
+                  || !sameTypes(localMapTypes, previousLocalMapTypes);
 
           // Copy any existing stack maps prior to inserted code.
           System.arraycopy(stackMapTable, 0, newStackMapTable, 0, newIndex);
 
-          boolean needFullMaps = false;
           OperandStack stack;
           for (int i = 0; i < targetCount; i++) {
             stack = stackTypes.get(targetOffsets[i]);
             debugInstrument.log("stack: %s %n", stack);
 
-            if (numberExtraLocals == 0 && stack.size() == 1 && !needFullMaps) {
+            if (stack.size() == 1 && !needFullMaps) {
               // the simple case
               StackMapType stackMapType0 = generateStackMapTypeFromType(stack.peek(0));
               StackMapType[] stackMapTypes0 = {stackMapType0};
@@ -724,18 +757,18 @@ public abstract class InstructionListUtils extends StackMapUtils {
 
             // Now we can copy the remaining stack map entries.
             if (needFullMaps) {
-              // Must convert all remaining stack map entries to FULL.
+              // Must convert all remaining stack map entries to FULL.  The new code does not affect
+              // the operand stack at any of them, so retain each entry's stack types.  Those types
+              // can include an uninitialized object, which calculateLiveStackTypes does not handle.
               while (remainder > 0) {
                 int stackMapOffset = stackMapTable[newIndex].getByteCodeOffset();
                 runningOffset = runningOffset + stackMapOffset + 1;
-                stack = stackTypes.get(runningOffset);
-                // System.out.printf("runningOffset: %d, stack: %s%n", runningOffset, stack);
                 newStackMapTable[newIndex + targetCount] =
                     new StackMapEntry(
                         Const.FULL_FRAME,
                         stackMapOffset,
                         calculateLiveLocalTypes(mg, runningOffset),
-                        calculateLiveStackTypes(stack),
+                        stackMapTable[newIndex].getTypesOfStackItems(),
                         pool.getConstantPool());
                 newIndex++;
                 remainder--;
